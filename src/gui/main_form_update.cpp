@@ -139,7 +139,7 @@ void CMainForm::PromptDownloadUpdate() {
     std::wstring msg = Tr(L"新版本：") + m_updateVersion + L"\n";
     msg += Tr(L"大小：") + SizeText(m_updateSize) + L"\n\n";
     msg += Tr(L"下载完成后不会立即替换当前程序；重启后才会生效。\n是否下载并准备升级？");
-    msg += Tr(L"\n\n这是原项目的官方版本，升级后会替换当前向导界面。");
+    msg += Tr(L"\n\n这是上游项目发布的版本，升级后会替换当前的本地正式版。");
     const int r = CConfirmDlg::Ask2(
         m_hWnd, Tr(L"发现新版本"), msg, Tr(L"稍后"),
         Tr(L"下载并升级"), false);
@@ -287,7 +287,7 @@ void CMainForm::PromptApplyUpdate() {
     std::wstring msg = Tr(L"新版本 ") + m_updateVersion +
                        Tr(L" 已下载。\n\n是否在下次重启后替换当前程序？\n"
                           L"重启前不会修改现有文件。");
-    msg += Tr(L"\n\n这是原项目的官方版本，升级后会替换当前向导界面。");
+    msg += Tr(L"\n\n这是上游项目发布的版本，升级后会替换当前的本地正式版。");
     const int r = CConfirmDlg::Ask2(
         m_hWnd, Tr(L"准备升级"), msg, Tr(L"稍后"),
         Tr(L"下次重启升级"), false);

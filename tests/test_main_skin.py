@@ -152,6 +152,7 @@ class MainSkinGeometry(unittest.TestCase):
         self.assertEqual(SKIN.find('ReferenceFrame').get('inset'),'1,1,1,1')
         self.assertEqual(NODES['Brand'].tag,'WizardIcon')
         self.assertEqual(NODES['VersionLabel'].tag,'SkinLabel')
+        self.assertNotIn('QuickTask',NODES)
 
     def test_partition_is_a_live_combo_and_selection_does_not_overlap_hints(self):
         row=rect('PartitionBox')

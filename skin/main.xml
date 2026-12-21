@@ -7,8 +7,9 @@
     <VerticalLayout name="Content">
       <Control float="true" pos="0,0,338,901" bkcolor="#FFECF2FA" mouse="false" />
       <Control float="true" pos="338,0,339,901" bkcolor="#FFDFE6F0" mouse="false" />
-      <WizardIcon name="Brand" float="true" pos="38,37,98,97" icon="brand" mouse="false" />
-      <SkinLabel name="Product" float="true" pos="117,37,328,95" text="芥子还原" bold="true" fontsize="31" mouse="false" />
+      <WizardIcon name="Brand" float="true" pos="38,44,98,104" icon="brand" mouse="false" />
+      <SkinLabel name="Product" float="true" pos="117,24,328,78" text="芥子还原" bold="true" fontsize="31" mouse="false" />
+      <SkinLabel name="Edition" float="true" pos="117,78,328,118" text="正式版" fontsize="22" color="#FF075EB5" mouse="false" />
       <WizardRow name="HomeBtn" float="true" pos="22,150,316,226" kind="nav" icon="home" text="首页" shortcut="H" tooltip="回到首页 (Alt+H)" />
       <WizardRow name="MoreBtn" float="true" pos="22,239,316,315" kind="nav" icon="tool" text="工具箱" shortcut="M" />
       <WizardRow name="HelpBtn" float="true" pos="22,328,316,404" kind="nav" icon="help" text="使用帮助" />

@@ -923,7 +923,7 @@ int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
     // WS_EX_APPWINDOW 让无外框窗口仍然出现在任务栏。
     // 第二个参数是窗口标题 —— 无边框窗口（WS_POPUP + WS_EX_APPWINDOW）在任务栏
     // 与 Alt+Tab 里显示的就是它，必须是产品名而不是文件名/内部代号。
-    HWND h = pWnd->Create(nullptr, Tr(L"芥子还原"),
+    HWND h = pWnd->Create(nullptr, Tr(L"芥子还原 · 正式版"),
                           WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
                           WS_EX_APPWINDOW, 0, 0, main_skin::W(), main_skin::H());
     if (!h) {
@@ -1085,7 +1085,7 @@ int APIENTRY WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int) {
                           Tr(L"保留可用于返回装机前的旧系统；删除将永久释放空间。") + L"\n" +
                           Tr(L"删除后自删只清除桌面快捷方式；Program Files 安装与日志保留。");
                     if (!canReturn) msg3 += std::wstring(L"\n") + Tr(L"旧系统关键文件不完整或不可读，目前不能返回；保留仍可用于取回文件。");
-                    msg3 += std::wstring(L"\n") + Tr(L"关闭或按 ESC 取消，不删除。软件版本：") + SEEDRECOVER_VERSION_W;
+                    msg3 += std::wstring(L"\n") + Tr(L"关闭或按 ESC 取消，不删除。软件版本：") + SEEDRECOVER_DISPLAY_W;
                     ConfirmOptions oldOptions;
                     int r = CConfirmDlg::Ask4(
                         h, Tr(L"处理装机前的旧系统"), msg3,

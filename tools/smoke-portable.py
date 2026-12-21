@@ -17,6 +17,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from version import derive,read_macros
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,6 +27,9 @@ def digest(path: Path) -> str:
 
 
 def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
+    meta=derive(read_macros())
+    if meta["internal"]!=expected: raise ValueError("incorrect internal version")
+    label=("SeedRe Standard "+meta["display"]).encode("utf-8")
     scratch = ROOT / "temp" / "scratch"
     scratch.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="portable-smoke-", dir=scratch) as work:
@@ -66,7 +70,7 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
             (app / "logs/compression-history.txt").write_bytes(b"keep-history")
             (app / "pending-restore.txt").write_bytes(b"compression-test-no-real-task")
 
-        if expected.encode("ascii") not in run("version"):
+        if run("version").strip() != label:
             raise RuntimeError("first launch did not report expected version")
         # Win7 x86 / GUI-subsystem stub: a batch `cmd /c "... version > file"`
         # must not pass INVALID_HANDLE_VALUE as stdin to the CLI child.
@@ -78,11 +82,16 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
                        shell=True, env=env, cwd=work, timeout=180)
         deadline = time.time() + 30
         while time.time() < deadline:
-            if redir.exists() and expected.encode("ascii") in redir.read_bytes():
+            if redir.exists() and redir.read_bytes().strip() == label:
                 break
             time.sleep(0.5)
         else:
             raise RuntimeError("cmd redirection version failed (empty/wrong file)")
+        if not legacy and (Path(work)/"SeedRecoverEasy").exists():
+            raise RuntimeError("edition caches must be separate")
+        chinese=run("--lang","zh-CN","version").decode("utf-8").strip()
+        if chinese != "芥子还原 · 正式版 "+meta["display"]:
+            raise RuntimeError(f"wrong Chinese edition label: {chinese!r}")
         ready = app / ".zj-ready"
         stamp = (ready.stat().st_mtime_ns, digest(ready))
         if json.loads((app / "version.json").read_text(encoding="utf-8"))["version"] != expected:
@@ -104,7 +113,7 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
                 raise RuntimeError("upgrade lost runtime data")
             if json.loads((app.parent / "app.previous/version.json").read_text(encoding="utf-8"))["version"] != legacy_version:
                 raise RuntimeError("upgrade lost previous payload")
-        if expected.encode("ascii") not in run("version"):
+        if run("version").strip() != label:
             raise RuntimeError("second launch version mismatch")
         if stamp != (ready.stat().st_mtime_ns, digest(ready)):
             raise RuntimeError("second launch unnecessarily replaced cache")
@@ -140,7 +149,7 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
             repacked = Path(work) / "selfpacked.exe"
             run("pack-self", "--out", str(repacked))
             env["LOCALAPPDATA"] = str(Path(work) / "repacked-cache")
-            if expected.encode("ascii") not in run("version", executable=repacked):
+            if run("version", executable=repacked).strip() != label:
                 raise RuntimeError("selfpacked first launch mismatch")
             repacked_app = Path(env["LOCALAPPDATA"]) / "SeedRecover/app"
             for line in ready.read_text(encoding="utf-8").splitlines()[1:]:

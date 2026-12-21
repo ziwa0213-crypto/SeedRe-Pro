@@ -88,11 +88,12 @@ def main() -> int:
     company = grab(r'SEEDRECOVER_COMPANY\s+"([^"]*)"', vh, "SEEDRECOVER_COMPANY")
     copyright_ = grab(r'SEEDRECOVER_COPYRIGHT\s+"([^"]*)"', vh, "SEEDRECOVER_COPYRIGHT")
     product = grab(r'SEEDRECOVER_PRODUCT\s+"([^"]*)"', vh, "SEEDRECOVER_PRODUCT")
+    if profile in {"gui", "launcher-ui", "pstub-gui"}:
+        desc = product
     n = numeric(major, minor, patch, build)
     # 属性页字符串用显示串；数字字段是纯四段（批次 + 构建号）。
-    # 文件描述带上渠道文字，方便用户一眼区分 RC/正式。
-    if rc:
-        desc = desc + " (RC%d)" % rc
+    if ver != ".".join(map(str, n)):
+        sys.exit("fixed file version does not match the internal build")
 
     def esc(s: str) -> str:
         return s.replace("\\", "\\\\").replace('"', '\\"')
@@ -116,12 +117,12 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "{esc(company)}"
       VALUE "FileDescription", "{esc(desc)}"
-      VALUE "FileVersion", "{esc(ver)}"
+      VALUE "FileVersion", "{esc(display)}"
       VALUE "InternalName", "{esc(internal)}"
       VALUE "LegalCopyright", "{esc(copyright_)}"
       VALUE "OriginalFilename", "{esc(original)}"
       VALUE "ProductName", "{esc(product)}"
-      VALUE "ProductVersion", "{esc(ver)}"
+      VALUE "ProductVersion", "{esc(display)}"
     END
   END
   BLOCK "VarFileInfo"

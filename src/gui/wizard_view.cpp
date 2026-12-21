@@ -141,7 +141,7 @@ Item row(const State& state, const View& v, int index) {
     }
     case 4: {
         Item items[] = {
-            {25,L"info",Tr(L"检查更新"),Tr(L"查询原项目发布的版本。安装官方版会替换这个向导版。")},
+            {25,L"info",Tr(L"检查更新"),Tr(L"查询原项目发布的版本。安装上游版本会替换本地正式版。")},
             {1,L"file",Tr(L"打包诊断日志"),Tr(L"保存到桌面，分享前请检查其中的电脑和文件信息")},
             {8,L"backup",Tr(L"把本程序打包成单文件"),v.portable?Tr(L"当前已经是单文件版"):Tr(L"将程序和所需文件合并到一个 EXE"),!v.portable},
             {9,L"folder",Tr(L"把本程序解压到文件夹"),!v.portable?Tr(L"当前已经是文件夹版"):Tr(L"分开保存程序、恢复环境和驱动目录"),v.portable},
@@ -235,14 +235,14 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
         // Keep the current step visible to the task switcher and window readers.
         auto* heading=find(L"PageTitle");
         if (heading && heading->GetText()!=title.c_str()) {
-            const std::wstring app=v.demo?Tr(L"芥子还原 · 安全演示"):Tr(L"芥子还原");
+            const std::wstring app=v.demo?Tr(L"芥子还原 · 正式版 · 安全演示"):Tr(L"芥子还原 · 正式版");
             ::SetWindowTextW(pm.GetPaintWindow(),(title+L" - "+app).c_str());
         }
         text(L"PageTitle",title);
         text(L"PageHint",desc,true);
     };
     text(L"Environment",v.demo?Tr(L"安全演示"):v.pe?L"Windows PE":Tr(L"Windows 桌面"));
-    text(L"VersionLabel",std::wstring(v.demo?Tr(L"演示版"):Tr(L"向导版"))+L"  "+ui_skin::VersionDisplay().GetData());
+    text(L"VersionLabel",ui_skin::VersionDisplay().GetData());
     rowContent(L"HomeBtn",f.inTask()?L"back":L"home",f.inTask()?Tr(L"返回首页"):Tr(L"首页"),L"",home);
     rowContent(L"MoreBtn",L"tool",Tr(L"工具箱"),L"",tools || group);
     rowContent(L"HelpBtn",L"help",Tr(L"使用帮助"),L"",help);

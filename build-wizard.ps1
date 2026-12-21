@@ -1,7 +1,7 @@
 # Local build of the task-based SeedRe interface. No release upload or version bump.
 [CmdletBinding()]
 param(
-    [ValidateSet('demo','ui-test','check','all','package','portable')]
+    [ValidateSet('demo','ui-test','check','all','package','portable','native-gui')]
     [string]$Target='check',
     [ValidateSet('x64','x86')]
     [string]$Arch='x64',
@@ -17,7 +17,7 @@ foreach ($key in 'Path','TMP','TEMP','TMPDIR','PYTHONUTF8','PYTHONIOENCODING','P
 }
 Push-Location -LiteralPath $PSScriptRoot
 try {
-    if ($Target -in 'package','portable' -and $Arch -ne 'x64') {
+    if ($Target -in 'package','portable','native-gui' -and $Arch -ne 'x64') {
         throw 'package and portable build both architectures. Use the default -Arch x64.'
     }
     if ($ToolchainParent) {
@@ -84,11 +84,12 @@ try {
         'check'    { 'all'; 'payload-gate'; 'check' }
         'package'  { 'package'; 'sha256'; 'dist-check' }
         'portable' { 'portable' }
+        'native-gui' { 'native-gui' }
         'all'      { 'all' }
     }
     if ($Target -eq 'portable') {
         # Never replace a different build under the same local release name.
-        $out='temp/evidence/wizard-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
+        $out='temp/evidence/local-'+[DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
         $params+="RELEASE_DIR=$out"
     }
     foreach ($step in $steps) {
@@ -100,7 +101,7 @@ try {
         if ($Arch -eq 'x64') { Write-Host 'Demo: build\SeedRe-Demo.exe' }
         else { Write-Host 'Demo: build-x86\SeedRe-Demo.exe' }
     } elseif ($Target -eq 'portable') {
-        Write-Host "Local output: dist\SeedRecover-Portable.exe and $out"
+        Write-Host "Local EXEs and source ZIP: $out"
     }
 } finally {
     foreach ($key in $old.Keys) { [Environment]::SetEnvironmentVariable($key,$old[$key],'Process') }

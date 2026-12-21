@@ -191,7 +191,7 @@ void CMainForm::PackSelfFlow() {
         return;
     }
     wchar_t defName[96] = {};
-    swprintf(defName, 96, L"%ls%hs.exe", Tr(L"芥子还原"), SEEDRECOVER_VERSION);
+    swprintf(defName, 96, L"%ls-%hs.exe", Tr(L"芥子还原-正式版"), SEEDRECOVER_DISPLAY);
     std::wstring out;
     {
         IFileSaveDialog* pDlg = nullptr;

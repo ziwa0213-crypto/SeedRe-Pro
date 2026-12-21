@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "common/i18n.h"
+#include "common/version.h"
 #include "common/selfarch.h"
 #include "gui/main_form.h"
 #include "gui/wizard_view.h"
@@ -140,6 +141,14 @@ public:
     void run(const std::wstring& wim) {
         VERIFY_UI(!m_busy && m_flow.page==wizard::Page::Home && !ctrl(L"PartitionBox")->IsVisible());
         show(L"home");
+        wchar_t caption[512]{};
+        VERIFY_UI(::GetWindowTextW(m_hWnd,caption,512)>0);
+        const std::wstring product=IsSourceLang()?L"芥子还原 · 正式版":L"SeedRe Standard";
+        VERIFY_UI(std::wstring(caption).find(L" - "+product)!=std::wstring::npos);
+        VERIFY_UI(ctrl(L"Edition")->GetText()==(IsSourceLang()?L"正式版":L"Standard"));
+        VERIFY_UI(ctrl(L"VersionLabel")->GetText()==SEEDRECOVER_DISPLAY_W);
+        VERIFY_UI(m_PaintManager.FindControl(L"QuickTask")==nullptr);
+        printf("PASS: Standard edition, upstream revision and three tasks\n");
         keyboardAndMouse();
         show(L"install");
         VERIFY_UI(!ctrl(L"NextBtn")->IsEnabled());

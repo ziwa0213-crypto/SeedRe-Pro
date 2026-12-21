@@ -51,8 +51,7 @@ namespace {
 bool PrintCmdUsage(const char* cmd);
 
 int CmdVersion() {
-    std::printf("%s %s (contract v%d, MinGW %s)\n", SEEDRECOVER_NAME,
-                SEEDRECOVER_VERSION, SEEDRECOVER_CONTRACT_VERSION, __VERSION__);
+    std::printf("%s %s\n", Tr("芥子还原 · 正式版"), SEEDRECOVER_DISPLAY);
     return 0;
 }
 

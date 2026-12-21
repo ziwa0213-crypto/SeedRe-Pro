@@ -338,7 +338,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR args,int) {
     }
     main_skin::SetScale(s);
     Demo wnd;
-    HWND h=wnd.Create(nullptr,Tr(L"芥子还原 · 安全演示"),WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN,
+    HWND h=wnd.Create(nullptr,Tr(L"芥子还原 · 正式版 · 安全演示"),WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN,
                       WS_EX_APPWINDOW,0,0,main_skin::W(),main_skin::H());
     if (!h) return 2;
     if (auto icon=LoadIconW(inst,MAKEINTRESOURCEW(1))) {

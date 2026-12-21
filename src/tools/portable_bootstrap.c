@@ -1,4 +1,4 @@
-// CRT-free x86 outer entry. The transaction engine stays in portable_main.cpp.
+// CRT-free x86 or x64 outer entry. The transaction engine stays in portable_main.cpp.
 // Only fixed embedded files are extracted; never overwrites the app cache.
 #include <windows.h>
 #include <shlobj.h>
@@ -24,7 +24,7 @@ static const struct BootFile files[] = {
 #include "portable_runtime_files.inc"
 #undef BOOT_FILE
 };
-static const wchar_t title[] = L"NineTurn SeedRecover";
+static const wchar_t title[] = L"SeedRe Standard";
 
 static BOOL join(wchar_t *out, DWORD cap, LPCWSTR a, LPCWSTR b) {
     DWORD na = (DWORD)lstrlenW(a), nb = (DWORD)lstrlenW(b);
@@ -131,7 +131,16 @@ void WINAPI PortableEntry(void) {
     n = GetModuleFileNameW(NULL, self, 512);
     if (!n || n >= 512) { error = ERROR_FILENAME_EXCED_RANGE; goto done; }
     n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, 512);
-    if (!n && SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, base) != S_OK) { error = ERROR_PATH_NOT_FOUND; goto done; }
+    if (!n) {
+        // WinPE may lack LOCALAPPDATA and a shell profile. Use the same verified
+        // base for the bootstrap and worker. Never fall back to the current folder.
+        if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, base) != S_OK || !base[0]) {
+            n = GetWindowsDirectoryW(base, 512);
+            if (!n || n > 175) { error = ERROR_PATH_NOT_FOUND; goto done; }
+            lstrcatW(base, L"\\Temp");
+        }
+        if (!SetEnvironmentVariableW(L"LOCALAPPDATA", base)) { error = GetLastError(); goto done; }
+    }
     if (n >= 512 || lstrlenW(base) > 180) { error = ERROR_FILENAME_EXCED_RANGE; goto done; }
     if (!join(root, 512, base, L"SeedRecover\\bootstrap") || !dirs(root)) { error = GetLastError(); goto done; }
     for (i = 0; i < 16; ++i) {

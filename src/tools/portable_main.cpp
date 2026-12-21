@@ -29,10 +29,11 @@ namespace {
 // 无参数 → 开 SeedRecoverUI.exe（GUI）。
 const wchar_t* kCliExe = L"SeedRecover.exe";
 const wchar_t* kGuiExe = L"SeedRecoverUI.exe";
-const wchar_t* kTitle = L"NineTurn SeedRecover";
+const wchar_t* kTitle = L"SeedRe Standard";
 
 std::wstring DirOf(const std::wstring& p) {
     const size_t k = p.find_last_of(L"\\/");
+    if (k == 2 && p[1] == L':') return p.substr(0, 3);
     return k == std::wstring::npos ? std::wstring(L".") : p.substr(0, k);
 }
 
