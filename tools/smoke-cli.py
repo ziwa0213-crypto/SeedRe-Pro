@@ -3,7 +3,7 @@
 """smoke-cli.py -- 已构建 CLI 的启动/退出码冒烟测试（零依赖）。
 
 不碰磁盘、不写契约；只跑 version/help/参数错误等无副作用命令：
-  * version                 退出 0，输出含语义化版本
+  * version                 退出 0，输出与当前版本的显示规则一致
   * --lang en version       退出 0
   * help                    退出 0
   * version --help          退出 0
@@ -21,6 +21,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from version import derive,read_macros
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -103,10 +104,10 @@ def main() -> int:
             bad += 1
             continue
         ok = rc == want
-        if name == "version" and ok:
-            ok = bool(re.search(r"SeedRecover\s+\d+\.\d+\.\d+", out))
-        if name == "--lang en version" and ok:
-            ok = "SeedRecover" in out
+        if name in ("version","--lang en version") and ok:
+            text=out.strip()
+            expected=["芥子还原 · 懒人版","SeedRe Easy"]
+            ok=text in expected and (name=="version" or text==expected[1])
         if name == "list --json" and ok:
             ok = '"disks"' in out
         print("%s %-18s rc=%d want=%d" % ("ok  " if ok else "FAIL", name, rc, want))

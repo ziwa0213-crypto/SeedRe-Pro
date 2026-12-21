@@ -455,6 +455,8 @@ bool CMainForm::AskBusyClose() {
     if (!m_busy)
         return true;
     std::wstring msg = Tr(L"任务正在执行中（已用 ") + ElapsedText() + Tr(L"）。\n" L"选择「继续等待」：任务照常进行，不受影响。\n" L"选择「终止并退出」：停止后续操作，等当前步骤安全结束后退出。\n" L"已完成的步骤保留；未完成的临时镜像会清理，不删除已有镜像。");
+    if (m_quickWriting)
+        msg+=Tr(L"\n清空硬盘后，停止操作无法恢复原来的分区和文件。安装中断后电脑可能无法启动。");
     if (m_stagingWorkerActive || m_pendingArming)
         msg += Tr(L"\n若重启任务已提交，会保留任务并停止自动重启；下次手动重启仍可能执行任务。");
     // 默认项 = 左按钮 =「继续等待」：回车/ESC 都落在安全项上，防误取消。
@@ -547,7 +549,11 @@ void CMainForm::CancelAndExit() {
     ::EnableWindow(m_hWnd, TRUE);
     // Only the late-commit case needs an outcome notice. Do not delete a
     // successful pending marker or silently claim the armed task was undone.
-    if (m_stoppedCompletion == seedrecover::StoppedCompletion::StagedTaskRetained) {
+    if (!m_quickStopNote.empty()) {
+        MessageBoxW(m_hWnd,m_quickStopNote.c_str(),Tr(L"一键装机"),MB_OK|MB_ICONWARNING);
+        m_quickStopNote.clear();
+    }
+    else if (m_stoppedCompletion == seedrecover::StoppedCompletion::StagedTaskRetained) {
         if (m_coldTaskRetained)
             MessageBoxW(m_hWnd,
                 Tr(L"「重启后备份」任务已准备完成，已停止本程序的自动重启，但任务没有撤销。\n下次手动重启仍可能进入恢复环境执行备份。需要撤销时，请重新打开本程序，从「工具箱 → 开机与修复」移除开机恢复入口；这类任务不会出现在「待执行任务」列表。"),
@@ -617,7 +623,7 @@ void CMainForm::Notify(TNotifyUI& msg) {
     }
     using wizard::Page;
     using wizard::Task;
-    if (m_rendering || !msg.pSender || m_cancelling) return;
+    if (m_rendering || !msg.pSender || m_cancelling || m_quickConfirming) return;
     const CDuiString id=msg.pSender->GetName();
     auto& pm=m_PaintManager;
     const bool click=msg.sType==DUI_MSGTYPE_CLICK;
@@ -627,6 +633,7 @@ void CMainForm::Notify(TNotifyUI& msg) {
     if (select && id==L"CpuCapBox" && m_backupMode) { ApplyCpuCapFromUi(); return; }
     if (m_busy) return;
     const auto page=m_flow.page;
+    if (m_flow.inTask() && m_flow.task==Task::Quick && HandleQuick(id.GetData(),click,select)) return;
     if (click) {
         if (id==L"HomeBtn" || (id==L"FinishBtn" && page==Page::Result)) { ChangePage(Page::Home); return; }
         if (id==L"MoreBtn") { ChangePage(Page::Tools); return; }
@@ -636,6 +643,7 @@ void CMainForm::Notify(TNotifyUI& msg) {
             return;
         }
         if (page==Page::Home) {
+            if (id==L"QuickTask") { OpenTask(Task::Quick); QuickScan(); return; }
             if (id==L"InstallTask") OpenTask(Task::Install);
             if (id==L"RestoreTask") OpenTask(Task::Restore);
             if (id==L"BackupTask") OpenTask(Task::Backup);
@@ -699,6 +707,7 @@ void CMainForm::Notify(TNotifyUI& msg) {
         } else if (id==L"MainAction") {
             // Never infer consent from button colour, a shortcut or a cached selection.
             SyncWizardState();
+            if (m_flow.task==Task::Quick) { QuickStart(); return; }
             if (!m_flow.canRun() || !ValidateOptions()) {
                 ClearReview(); UpdateMainAction(); return;
             }
@@ -718,6 +727,8 @@ void CMainForm::Notify(TNotifyUI& msg) {
         if (id==L"Acknowledge" && page==Page::Review) {
             m_flow.checked=wizard::checked(pm,L"Acknowledge");
             m_reviewed=m_flow.checked?WizardView().details(m_flow.task):std::wstring();
+            if (m_flow.task==Task::Quick)
+                m_quickReview=m_flow.checked?m_quick.snapshot():seedrecover::quick::Request{};
             UpdateMainAction();
         } else if (id==L"UsbCheck" && page==Page::Partition) RunToolCommand(11);
         else if (page==Page::Advanced) {

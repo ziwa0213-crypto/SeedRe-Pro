@@ -37,8 +37,10 @@ def expected() -> dict:
 
     return {
         "ProductName": grab(r'SEEDRECOVER_PRODUCT\s+"([^"]*)"', "SEEDRECOVER_PRODUCT"),
-        "ProductVersion": grab(r'SEEDRECOVER_VERSION\s+"([^"]+)"', "SEEDRECOVER_VERSION"),
-        "FileVersion": grab(r'SEEDRECOVER_VERSION\s+"([^"]+)"', "SEEDRECOVER_VERSION"),
+        "ProductVersion": grab(r'SEEDRECOVER_DISPLAY\s+"([^"]+)"', "SEEDRECOVER_DISPLAY"),
+        "FileVersion": grab(r'SEEDRECOVER_DISPLAY\s+"([^"]+)"', "SEEDRECOVER_DISPLAY"),
+        "NumericFileVersion": grab(r'SEEDRECOVER_VERSION\s+"([^"]+)"', "SEEDRECOVER_VERSION"),
+        "NumericProductVersion": grab(r'SEEDRECOVER_VERSION\s+"([^"]+)"', "SEEDRECOVER_VERSION"),
         "CompanyName": grab(r'SEEDRECOVER_COMPANY\s+"([^"]*)"', "SEEDRECOVER_COMPANY"),
         "LegalCopyright": grab(r'SEEDRECOVER_COPYRIGHT\s+"([^"]*)"', "SEEDRECOVER_COPYRIGHT"),
     }
@@ -56,6 +58,8 @@ def read_version_info(paths: list[Path]) -> dict:
         "$v=(Get-Item -LiteralPath $p).VersionInfo;"
         "$r+=[PSCustomObject]@{path=$p;ProductName=$v.ProductName;"
         "ProductVersion=$v.ProductVersion;FileVersion=$v.FileVersion;"
+        "NumericFileVersion=(@($v.FileMajorPart,$v.FileMinorPart,$v.FileBuildPart,$v.FilePrivatePart) -join '.');"
+        "NumericProductVersion=(@($v.ProductMajorPart,$v.ProductMinorPart,$v.ProductBuildPart,$v.ProductPrivatePart) -join '.');"
         "CompanyName=$v.CompanyName;LegalCopyright=$v.LegalCopyright;"
         "FileDescription=$v.FileDescription;OriginalFilename=$v.OriginalFilename;"
         "InternalName=$v.InternalName}};"

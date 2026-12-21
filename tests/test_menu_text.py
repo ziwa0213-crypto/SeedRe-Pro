@@ -22,7 +22,7 @@ class ToolboxTextTests(unittest.TestCase):
             8:'把本程序打包成单文件',9:'把本程序解压到文件夹',12:'查看待执行任务',
             13:'返回上一个系统',14:'查看旧系统文件',15:'整理启动菜单',
             16:'删除本程序',17:'删除旧日志',18:'从 ISO 提取安装文件',
-            21:'删除保留的旧系统',24:'设置开机快捷键',25:'检查更新',
+            21:'删除保留的旧系统',24:'设置开机快捷键',25:'关于懒人版',
             101:'镜像与驱动',102:'开机与修复',103:'旧系统与待办任务',104:'程序与诊断',
             105:'清理与卸载',1040:'检查镜像是否完整'
         }
@@ -48,6 +48,13 @@ class ToolboxTextTests(unittest.TestCase):
         self.assertIn(',v.canReturn}',self.view)
         self.assertIn('v.bootKnown}',self.view)
         self.assertEqual({i for i in labels if i<100}|{3,4,5,6,10,11,19,20,22,23},set(range(1,26)))
+
+    def test_local_edition_has_no_update_entry(self):
+        main=(GUI/'main_form.cpp').read_text(encoding='utf-8')
+        self.assertNotIn('CheckUpdatesInBackground(',main)
+        self.assertNotIn('CheckForUpdatesManual(',self.menu_text)
+        self.assertNotIn('检查更新',self.view)
+        self.assertNotIn('SEEDRECOVER_VERSION_W',(GUI/'main_win.cpp').read_text(encoding='utf-8'))
 
     def test_task_specific_choices_and_execution_guards(self):
         for cmd,control in ((4,'VerifyBtn'),(5,'MethodBox'),(6,'EncryptBtn'),

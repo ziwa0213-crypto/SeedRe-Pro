@@ -51,8 +51,7 @@ namespace {
 bool PrintCmdUsage(const char* cmd);
 
 int CmdVersion() {
-    std::printf("%s %s (contract v%d, MinGW %s)\n", SEEDRECOVER_NAME,
-                SEEDRECOVER_VERSION, SEEDRECOVER_CONTRACT_VERSION, __VERSION__);
+    std::puts(Tr("芥子还原 · 懒人版"));
     return 0;
 }
 
@@ -1181,7 +1180,7 @@ const CmdHelp* CmdHelpTable(size_t* n) {
     {"history", Tr("history [--last N]\n  列出操作历史（logs/history.jsonl），默认最近 20 条。")},
     {"shortcut", Tr("shortcut --target <exe> [--args <...>] [--name <名>] [--startmenu]\n"
                     "  在桌面建快捷方式；--startmenu 改放开始菜单。")},
-    {"version", Tr("version\n  显示版本号。")},
+    {"version", Tr("version\n  显示程序名称。")},
     };
     *n = sizeof(k) / sizeof(k[0]);
     return k;
@@ -1215,7 +1214,7 @@ void PrintAllUsage() {
            "  pack-self --out <文件>       把当前程序目录打包成自解压单文件\n"
            "  unpack-self --dest <目录>    把当前程序目录解压成绿色版文件夹\n"
            "  shortcut --target <exe> [--args <...>] [--name <名>] [--startmenu]   建快捷方式\n"
-           "  version                      显示版本\n"
+           "  version                      显示程序名称\n"
            "  help [命令]                  本帮助（`help restore` 等看单项的全部参数）\n"
            "\n"
            "全局选项:\n"

@@ -163,8 +163,12 @@ bool ReadLayout(HANDLE h, std::vector<BYTE>& buf) {
     for (;;) {
         DWORD ret = 0;
         if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, nullptr, 0,
-                            buf.data(), (DWORD)buf.size(), &ret, nullptr))
-            return true;
+                            buf.data(), (DWORD)buf.size(), &ret, nullptr)) {
+            const auto base=offsetof(DRIVE_LAYOUT_INFORMATION_EX,PartitionEntry);
+            if(ret<base || ret>buf.size()) return false;
+            const auto* p=reinterpret_cast<const DRIVE_LAYOUT_INFORMATION_EX*>(buf.data());
+            return p->PartitionCount<=(ret-base)/sizeof(PARTITION_INFORMATION_EX);
+        }
         DWORD err = GetLastError();
         if (err != ERROR_INSUFFICIENT_BUFFER && err != ERROR_MORE_DATA)
             return false;
@@ -180,7 +184,7 @@ void FillDiskProps(HANDLE h, DiskInfo& d) {
     DWORD ret = 0;
     if (DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, nullptr, 0, &len,
                         sizeof(len), &ret, nullptr))
-        d.sizeBytes = len.Length.QuadPart;
+        d.sizeBytes = (ret>=sizeof(len) && len.Length.QuadPart>0)?uint64_t(len.Length.QuadPart):0;
     // 控制器位置：SCSI/VMware/SAS 一般能读；IDE/NVMe 读不到时留空。
     {
         SCSI_ADDRESS addr = {};
@@ -204,10 +208,14 @@ void FillDiskProps(HANDLE h, DiskInfo& d) {
     q.QueryType = PropertyStandardQuery;
     if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, &q, sizeof(q),
                         propBuf, sizeof(propBuf), &ret, nullptr)) {
+        if(ret<offsetof(STORAGE_DEVICE_DESCRIPTOR,RawDeviceProperties)) return;
         auto* desc =
             reinterpret_cast<STORAGE_DEVICE_DESCRIPTOR*>(propBuf);
         d.model.clear();
-        if (desc->VendorIdOffset) {
+        auto validText = [&](DWORD at) {
+            return at && at<ret && ret<=sizeof(propBuf) && std::memchr(propBuf+at,0,ret-at);
+        };
+        if (validText(desc->VendorIdOffset)) {
             char tmp[kStorageTextChars] = {};
             strncpy_s(tmp, reinterpret_cast<char*>(propBuf) +
                                desc->VendorIdOffset,
@@ -219,7 +227,7 @@ void FillDiskProps(HANDLE h, DiskInfo& d) {
             MultiByteToWideChar(CP_ACP, 0, tmp, -1, w, kStorageTextChars);
             d.model = w;
         }
-        if (desc->ProductIdOffset) {
+        if (validText(desc->ProductIdOffset)) {
             char tmp[kStorageTextChars] = {};
             strncpy_s(tmp, reinterpret_cast<char*>(propBuf) +
                                desc->ProductIdOffset,
@@ -232,7 +240,7 @@ void FillDiskProps(HANDLE h, DiskInfo& d) {
                 d.model += L" ";
             d.model += w;
         }
-        if (desc->SerialNumberOffset) {
+        if (validText(desc->SerialNumberOffset)) {
             char tmp[kStorageTextChars] = {};
             strncpy_s(tmp, reinterpret_cast<char*>(propBuf) +
                                desc->SerialNumberOffset,
@@ -244,6 +252,7 @@ void FillDiskProps(HANDLE h, DiskInfo& d) {
         // 注意（M12 复核）：BusTypeUsb 与 RemovableMedia 都会把 isRemovable 置真，
         // 所以 USB 外接硬盘（固定盘）也会被默认枚举过滤。产品决定：默认仍不列出，
         // 但提供显式「显示 USB 设备」开关（isUsb 单独标记，供 UI 标注）。
+        d.busType=static_cast<uint32_t>(desc->BusType);
         d.isUsb = (desc->BusType == BusTypeUsb);
         if (desc->RemovableMedia)
             d.isRemovable = true;
@@ -263,6 +272,58 @@ const char* StyleName(PartitionStyle s) {
         default:
             return "Unknown";
     }
+}
+
+// A verified whole-drive operation must keep using the exact device it opened.
+// Use the same descriptor and layout readers as enumeration. No drive probing by
+// name occurs here. The supplied handle stays owned by the calling operation.
+bool ReadBoundDisk(void* device,DiskInfo& disk) {
+    disk={};
+    STORAGE_DEVICE_NUMBER number{};
+    DWORD ret=0;
+    if(!DeviceIoControl(device,IOCTL_STORAGE_GET_DEVICE_NUMBER,nullptr,0,&number,sizeof(number),&ret,nullptr)
+       || ret<sizeof(number) || number.DeviceType!=FILE_DEVICE_DISK || number.PartitionNumber!=0) return false;
+    disk.index=number.DeviceNumber;
+    FillDiskProps(device,disk);
+    if(!disk.busType || disk.sizeBytes==0 || disk.isUsb || disk.isRemovable) return false;
+    std::vector<BYTE> buf;
+    if(!ReadLayout(device,buf)) return false;
+    auto* raw=reinterpret_cast<DRIVE_LAYOUT_INFORMATION_EX*>(buf.data());
+    if(raw->PartitionStyle==PARTITION_STYLE_GPT) {
+        disk.style=PartitionStyle::GPT;
+        disk.tableId=GuidToString(raw->Gpt.DiskId);
+    } else if(raw->PartitionStyle==PARTITION_STYLE_MBR) {
+        disk.style=PartitionStyle::MBR;
+        disk.tableId=std::to_wstring(raw->Mbr.Signature);
+    } else if(raw->PartitionStyle!=PARTITION_STYLE_RAW || raw->PartitionCount) return false;
+    for(DWORD i=0;i<raw->PartitionCount;++i) {
+        const auto& e=raw->PartitionEntry[i];
+        if(!e.PartitionLength.QuadPart) continue;
+        if(e.StartingOffset.QuadPart<=0 || e.PartitionLength.QuadPart<0 ||
+           e.PartitionStyle!=raw->PartitionStyle) return false;
+        PartitionInfo p;
+        p.partNumber=e.PartitionNumber;
+        p.diskIndex=disk.index;
+        p.offsetBytes=e.StartingOffset.QuadPart;
+        p.sizeBytes=e.PartitionLength.QuadPart;
+        if(disk.style==PartitionStyle::GPT) {
+            // Dynamic disks and storage pools must not be treated as basic disks.
+            if(e.Gpt.PartitionType.Data1==0x5808c8aa || e.Gpt.PartitionType.Data1==0xaf9b60a0 ||
+               e.Gpt.PartitionType.Data1==0xe75caf8f) return false;
+            p.guid=GuidToString(e.Gpt.PartitionId);
+            p.isEsp=IsEqualGUID(e.Gpt.PartitionType,kGuidEsp);
+            p.isMsr=IsEqualGUID(e.Gpt.PartitionType,kGuidMsr);
+            p.isRecovery=IsEqualGUID(e.Gpt.PartitionType,kGuidRecovery);
+        } else {
+            if(e.Mbr.PartitionType==0x42) return false;
+            p.mbrSignature=raw->Mbr.Signature;
+        }
+        disk.parts.push_back(p);
+    }
+    std::stable_sort(disk.parts.begin(),disk.parts.end(),[](const auto& a,const auto& b){
+        return a.offsetBytes<b.offsetBytes;
+    });
+    return true;
 }
 
 std::vector<DiskInfo> EnumerateDisks(bool includeUsb) {
@@ -301,6 +362,8 @@ std::vector<DiskInfo> EnumerateDisks(bool includeUsb) {
                              ? PartitionStyle::MBR
                              : PartitionStyle::Unknown);
 
+        if (d.style == PartitionStyle::GPT) d.tableId=GuidToString(layout->Gpt.DiskId);
+        if (d.style == PartitionStyle::MBR) d.tableId=std::to_wstring(layout->Mbr.Signature);
         for (DWORD i = 0; i < layout->PartitionCount; ++i) {
             const auto& e = layout->PartitionEntry[i];
             if (e.PartitionLength.QuadPart == 0)

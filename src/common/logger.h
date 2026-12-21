@@ -6,6 +6,7 @@
 namespace seedrecover {
 
 void LogInit(const std::wstring& logDir);
+std::wstring ActiveLogPath();
 void LogInfo(const std::string& msg);
 void LogWarn(const std::string& msg);
 void LogError(const std::string& msg);

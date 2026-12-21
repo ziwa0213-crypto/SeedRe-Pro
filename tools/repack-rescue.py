@@ -1,4 +1,4 @@
-"""Refresh only the version marker and cleanup executable in a release initramfs.
+"""Assemble a local rescue image from the fixed, EXE-free source template.
 
 All other product files must match their source. For any rescue script or base
 image change, use the normal (REUSE_RESCUE=0) full Linux rebuild instead.
@@ -8,6 +8,7 @@ import os
 import runpy
 import tempfile
 from pathlib import Path
+from rescue_base import assemble, load_template
 from version import ROOT, read_macros
 
 check = runpy.run_path(str(ROOT / "tools/check-shell.py"))
@@ -67,7 +68,7 @@ def main():
     path = ROOT / check["INITRAMFS_PATH"]
     updates = {marker: (read_macros()["SEEDRECOVER_VERSION"] + "\n").encode(),
                helper: (ROOT / required[helper]).read_bytes()}
-    data = rewrite(gzip.decompress(path.read_bytes()), updates)
+    data = rewrite(assemble(load_template(), updates[helper], updates[marker]), {})
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fp:
         tmp = Path(fp.name)
     try:

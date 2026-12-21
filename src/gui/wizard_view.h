@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 #include "wizard.h"
 #include "ui_skin.h"
 
@@ -32,6 +33,8 @@ struct View {
     bool bootOnly = false, bootKnown = false, installed = false;
     bool canReturn = false, retained = false, portable = false;
     int method = 0, format = 0, cap = 0;
+    bool quickFound=false, quickPrepared=false, quickHasDisks=false;
+    std::wstring quickLayout, quickVolumes, quickSummary;
     SaveProblem saveProblem=SaveProblem::None;
     std::wstring path, image, part, partDetail, note, status;
     bool append() const { return method == 3 || method == 4; }
@@ -56,4 +59,5 @@ int selection(CPaintManagerUI& pm, const wchar_t* name);
 bool checked(CPaintManagerUI& pm, const wchar_t* name);
 void check(CPaintManagerUI& pm, const wchar_t* name, bool selected);
 void init(CPaintManagerUI& pm);
+void choices(CPaintManagerUI& pm,const wchar_t* id,const std::vector<std::wstring>& rows,int selected);
 } // namespace wizard

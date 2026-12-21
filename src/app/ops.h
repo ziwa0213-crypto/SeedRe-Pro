@@ -73,6 +73,8 @@ struct RestoreRequest {
     // Optional UI confirmation identity. Empty preserves existing CLI semantics.
     std::string confirmedTargetIdentity;
     std::wstring confirmedTargetVolume;
+    // Bound only by the PE installer while the verified image and disk are pinned.
+    std::function<bool()> verifiedInstallTarget;
     std::wstring image;  // WIM 全路径
     int disk = 0;        // 目标磁盘号
     int part = 0;        // 目标分区号（1-based）

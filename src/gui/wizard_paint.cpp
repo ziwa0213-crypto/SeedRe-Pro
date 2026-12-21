@@ -84,6 +84,10 @@ void glyph(HDC dc, const std::wstring& name, int cx, int cy, int size, DWORD ink
     } else if (name == L"folder") {
         line(3,6,12,6); line(12,6,16,10); line(16,10,29,10);
         line(29,10,29,26); line(3,26,29,26); line(3,6,3,26); line(3,14,29,14);
+    } else if (name == L"quick") {
+        box(3,18,26,11,3); line(8,24,12,24); g.FillEllipse(&fill,21,22,4,4);
+        line(15,2,15,13); line(10,8,15,13); line(15,13,20,8);
+        line(24,3,24,9); line(21,6,27,6);
     } else if (name == L"drive") {
         box(3,15,26,12,3); line(3,18,8,5); line(8,5,24,5); line(24,5,29,18);
         line(8,21,12,21); g.FillEllipse(&fill,21,19,4,4);
@@ -160,15 +164,16 @@ bool CWizardRowUI::DoPaint(HDC dc, const RECT&, CControlUI*) {
         StrokeRound(dc,r,radius,1.f,hot ? 0xFF98BBEA : 0xFFD9E1EB);
         const bool green = icon_ == L"backup" || icon_ == L"shield";
         const bool indigo = icon_ == L"restore" || icon_ == L"old";
-        DWORD ink = !readable?0xFF748397:warning_?0xFFB02930:green?0xFF087366:indigo?0xFF6350B5:blue;
-        DWORD tint = !readable?0xFFEEF0F3:warning_?0xFFFDEBEA:green?0xFFE0F5EF:indigo?0xFFEFECFD:0xFFE5F1FF;
-        int x = r.left+sx(tool?69:91), side = sx(tool?32:49);
+        const bool quick=icon_==L"quick";
+        DWORD ink = quick?0xFF9B4604:!readable?0xFF748397:warning_?0xFFB02930:green?0xFF087366:indigo?0xFF6350B5:blue;
+        DWORD tint = quick?0xFFFFECDC:!readable?0xFFEEF0F3:warning_?0xFFFDEBEA:green?0xFFE0F5EF:indigo?0xFFEFECFD:0xFFE5F1FF;
+        int x = r.left+sx(tool?69:83), side = sx(tool?32:42);
         FillRound(dc,{x-side,cy-side,x+side,cy+side},sx(tool?14:22),tint);
-        glyph(dc,icon_,x,cy,sx(tool?38:56),ink);
-        int l = r.left+sx(tool?127:178), rr = r.right-sx(informational_?27:75);
-        fit(dc,GetText(),{l,cy-fs(tool?38:50),rr,cy+fs(tool?1:3)},fs(tool?24:30),
+        glyph(dc,icon_,x,cy,sx(tool?38:50),ink);
+        int l = r.left+sx(tool?127:157), rr = r.right-sx(informational_?27:75);
+        fit(dc,GetText(),{l,cy-fs(tool?38:46),rr,cy+fs(tool?1:3)},fs(tool?24:30),
             !readable?0xFF617084:warning_?0xFF9E282C:0xFF152237,true);
-        fit(dc,note_.c_str(),{l,cy+fs(tool?3:8),rr,cy+fs(tool?42:47)},fs(tool?21:23),
+        fit(dc,note_.c_str(),{l,cy+fs(tool?3:5),rr,cy+fs(tool?42:43)},fs(tool?21:23),
             readable?0xFF536277:0xFF657488);
         if (en) glyph(dc,L"arrow",r.right-sx(45),cy,sx(29),hot ? blue : 0xFF607087);
     }

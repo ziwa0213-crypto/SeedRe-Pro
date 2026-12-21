@@ -346,7 +346,7 @@ std::wstring UpdateDir() {
     if (root.empty()) root = L".";
     std::wstring dir = root;
     if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
-    dir += L"SeedRecover\\update";
+    dir += L"SeedRecoverEasy\\update";
     MakeDirTree(dir);
     return dir;
 }

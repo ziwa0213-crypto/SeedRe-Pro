@@ -317,7 +317,7 @@ namespace ui_skin {
 // 版本显示名：只从 version.h 派生，避免界面里再抄一份版本号。
 // 0.9.97（内部 0.9.97.0）→ 界面显示「0.9.97」；第三位是发布号，每版 +1。
 CDuiString VersionDisplay() {
-    return CDuiString(SEEDRECOVER_DISPLAY_W);
+    return CDuiString(seedrecover::Tr(L"懒人版"));
 }
 
 void EnsureGdiplus() {

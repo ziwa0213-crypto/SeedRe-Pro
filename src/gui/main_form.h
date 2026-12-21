@@ -22,6 +22,7 @@
 #include "boot/resume.h"
 #include "worker_cancel.h"
 #include "wizard.h"
+#include "app/quick_install.h"
 namespace wizard { struct View; }
 
 #include "StdAfx.h"
@@ -120,17 +121,11 @@ using namespace DuiLib;
 #define WM_CLEANUP_STATUS  (WM_APP + 30)
 #define WM_RESTORE_PREFLIGHT (WM_APP + 31)
 #define WM_FIXBOOT_TARGETS_READY (WM_APP + 32)
-// Automatic update check finished with an available release. lParam owns an
-// UpdateInfo* allocated by the lazy worker; the UI handler deletes it.
-// Keep this distinct from WM_CONSOLIDATE_DONE: 1.0.1.76 reused WM_APP+33,
-// so the consolidate completion was consumed as an update notice and the
-// progress bar never closed.
-#define WM_UPDATE_AVAILABLE (WM_APP + 39)
+// WM_APP + 39 is reserved for compatibility. This build has no update channel.
 // 「更多功能 → 整理启动菜单（本程序与固件残留）」worker 完成：wParam=rc；
 // 说明在 m_consolidateMsg，删除条数在 m_consolidateRemoved。
 #define WM_CONSOLIDATE_DONE (WM_APP + 33)
-static_assert(WM_UPDATE_AVAILABLE != WM_CONSOLIDATE_DONE,
-              "WM_APP message IDs must be unique");
+static_assert((WM_APP+39) != WM_CONSOLIDATE_DONE, "UI message reserved");
 // 「从 ISO 中提取 ESD/WIM」worker 完成：wParam=rc；lParam = new IsoProgressOutcome
 // （handler 接管并 delete；见 gui/iso_progress_dlg.h）。
 #define WM_ISO_EXTRACT_DONE (WM_APP + 34)
@@ -297,6 +292,18 @@ private:
     std::wstring m_copyImageDir;           // 目标目录（副本名在 worker 里按不覆盖规则定）
     bool         m_selfSettle = false;     // 软件在系统盘/目标盘 → 先整包复制到别的盘
     wizard::State m_flow;
+    seedrecover::quick::Session m_quick;
+    seedrecover::quick::Request m_quickReview;
+    std::wstring m_quickStopNote;
+    bool m_quickWriting=false, m_quickConfirming=false;
+    void RebuildQuick();
+    void FillQuickView(wizard::View& view);
+    void QuickScan(const std::wstring& manual=std::wstring());
+    void QuickPick();
+    void QuickPrepare();
+    void QuickTargets();
+    void QuickStart();
+    bool HandleQuick(const wchar_t* id, bool click, bool select);
     bool m_rendering = false, m_partsScanning = true, m_pe = false, m_portable = false;
     std::wstring m_reviewed;
     std::wstring m_defaultNote;
@@ -428,14 +435,7 @@ private:
     void RunTask(const std::wstring& status, bool indeterminate, TaskWorkFn work,
                  std::function<void(int)> done = {});
     LRESULT OnGenericTaskDone(WPARAM wParam);
-    // Single-file automatic update (latest.json + resumable download + helper).
-    void CheckForUpdatesManual();
-    void CheckUpdatesInBackground();
-    void PromptDownloadUpdate();
-    void StartUpdateDownload();
-    void PromptApplyUpdate();
-    bool PrepareUpdateTarget(std::wstring& error);
-    LRESULT OnUpdateAvailable(WPARAM wParam, LPARAM lParam);
+    void ShowLocalEditionInfo();
     std::function<void(int)> m_taskDone;
     void OnProgressUpdate(int pct, const std::wstring& stage);
     void OnImagePathUpdated(const std::wstring& p);
@@ -467,18 +467,6 @@ private:
 
     bool m_backupMode = false;
     bool m_needReboot = true;  // 还原：true=已暂存需重启；false=已就地完成（PIT-064）
-    // Single-file update state. The ready file is the downloaded package next
-    // to the original portable EXE; it is not executed until after restart.
-    bool m_updateAvailable = false;
-    bool m_updateReady = false;
-    bool m_updateCheckStarted = false;
-    std::wstring m_updateVersion;
-    std::wstring m_updateAssetName;
-    std::wstring m_updateAssetUrl;
-    std::wstring m_updateSha;
-    std::wstring m_updateNotes;
-    std::wstring m_updateFilePath;
-    unsigned long long m_updateSize = 0;
     bool m_imageOk = false;    // 还原模式：当前镜像可读/可用（否则主按钮保持灰）
     std::wstring m_wimPath;       // 还原镜像
     std::wstring m_backupPath;    // 备份保存位置（与还原路径分离）

@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('files', nargs='+', type=Path)
 parser.add_argument('--objdump', default='objdump.exe')
+parser.add_argument('--arch',choices=['x86','x64'],default='x86')
 args = parser.parse_args()
 allowed = {'kernel32.dll', 'shell32.dll', 'user32.dll'}
 for path in args.files:
@@ -16,6 +17,6 @@ for path in args.files:
     imports = {x.lower() for x in re.findall(r'DLL Name:\s*(\S+)', text)}
     if not imports or not imports <= allowed:
         raise SystemExit('check-portable-imports: FAIL %s: %s' % (path, sorted(imports)))
-    if 'pei-i386' not in text:
-        raise SystemExit('check-portable-imports: FAIL outer entry must be x86: ' + str(path))
+    if ('pei-i386' if args.arch=='x86' else 'pei-x86-64') not in text:
+        raise SystemExit(f'check-portable-imports: FAIL outer entry must be {args.arch}: ' + str(path))
     print('check-portable-imports: PASS %s (%s)' % (path, ', '.join(sorted(imports))))

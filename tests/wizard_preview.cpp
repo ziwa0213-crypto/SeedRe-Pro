@@ -34,6 +34,7 @@ class Demo : public WindowImplBase {
     View v;
     bool rendering=false;
     std::wstring raw, note;
+    bool quickRead=false;
     int percent=0;
     CControlUI* get(const wchar_t* id) { return m_PaintManager.FindControl(id); }
     void message(const std::wstring& txt) {
@@ -60,8 +61,17 @@ class Demo : public WindowImplBase {
         }
         get(L"ImagePath")->SetText(raw.c_str());
     }
+    void quickSample() {
+        quickRead=false;
+        rendering=true;
+        choices(m_PaintManager,L"QuickIsoBox",{L"E:\\ISO\\Windows 11.iso",L"E:\\ISO\\Windows 10.iso"},0);
+        choices(m_PaintManager,L"QuickEditionBox",{Tr(L"1 · Windows 11 专业版"),Tr(L"2 · Windows 11 家庭版")},0);
+        choices(m_PaintManager,L"QuickDiskBox",{Tr(L"请选择一块内置硬盘"),Tr(L"磁盘 0  ·  NVMe SSD  ·  512 GB  ·  C:  D:")},0);
+        rendering=false;
+    }
     void open(Task t) {
         f.open(t);
+        if(t==Task::Quick) quickSample();
         raw.clear();
         v.encrypted=false;
         v.usb=false;
@@ -115,11 +125,27 @@ class Demo : public WindowImplBase {
             auto* c=static_cast<CComboUI*>(get(L"ImageIndexBox"));
             if (c->GetCurSel()>=0) v.image=c->GetItemAt(c->GetCurSel())->GetText().GetData();
         }
+        if(f.task==Task::Quick && f.inTask()) {
+            v.quickFound=v.quickHasDisks=true;
+            v.quickPrepared=quickRead;
+            bool ten=selection(m_PaintManager,L"QuickIsoBox")==1;
+            bool home=selection(m_PaintManager,L"QuickEditionBox")==1;
+            v.path=ten?L"E:\\ISO\\Windows 10.iso":L"E:\\ISO\\Windows 11.iso";
+            v.image=ten?(home?Tr(L"2 · Windows 10 家庭版"):Tr(L"1 · Windows 10 专业版")):
+                        (home?Tr(L"2 · Windows 11 家庭版"):Tr(L"1 · Windows 11 专业版"));
+            f.partition=selection(m_PaintManager,L"QuickDiskBox")==1;
+            f.file=quickRead; v.bootOnly=false; v.silent=false;
+            v.part=Tr(L"磁盘 0  ·  NVMe SSD  ·  512 GB  ·  C:  D:");
+            v.partDetail=Tr(L"序列号末尾 ")+std::wstring(L"QK0123");
+            v.quickVolumes=Tr(L"将删除整块硬盘上的所有分区，包括 C: 和 D:。");
+            v.quickLayout=Tr(L"GPT  ·  系统 100 GB  ·  数据约 411 GB");
+            v.quickSummary=Tr(L"另建 300 MB 启动分区和 16 MB 保留分区。");
+        }
         wizard::render(m_PaintManager,f,v);
         auto status=hint(f,v);
         if (v.demo && f.page==Page::File && v.saveProblem==SaveProblem::SameVolume)
             status=Tr(L"不能把备份放在来源分区，请换一个分区。");
-        if (v.demo && f.page==Page::File && raw.empty())
+        if (v.demo && f.page==Page::File && f.task!=Task::Quick && raw.empty())
             status=Tr(L"演示模式下，点击右侧蓝色按钮填入示例文件。");
         if (v.demo && f.page==Page::Review && !f.busy)
             status=Tr(L"勾选确认后可体验模拟进度。不会修改电脑。");
@@ -131,6 +157,20 @@ class Demo : public WindowImplBase {
         if (id==L"CloseBtn") { Close(); return; }
         if (id==L"MinBtn") { SendMessage(WM_SYSCOMMAND,SC_MINIMIZE,0); return; }
         if (f.busy) return;
+        if (id==L"QuickTask") { open(Task::Quick); return; }
+        if (f.task==Task::Quick && f.inTask() && id==L"QuickRead") {
+            quickRead=true;
+            redraw(); return;
+        }
+        if (f.task==Task::Quick && f.inTask() && id==L"QuickRefresh") {
+            select(m_PaintManager,L"QuickDiskBox",0); f.checked=false;
+            redraw(); return;
+        }
+        if (f.task==Task::Quick && f.inTask() && (id==L"QuickPick" || id==L"QuickRescan")) {
+            quickSample();
+            f.checked=false;
+            redraw(); return;
+        }
         if (id==L"InstallTask") { open(Task::Install); return; }
         else if (id==L"RestoreTask") { open(Task::Restore); return; }
         else if (id==L"BackupTask") { open(Task::Backup); return; }
@@ -154,6 +194,9 @@ class Demo : public WindowImplBase {
         }
         else if (id==L"RefreshBtn") parts();
         else if (id==L"MainAction" && f.canRun()) {
+            if (f.task==Task::Quick && !automated && MessageBoxW(m_hWnd,
+                Tr(L"模拟清空硬盘、自动分区和安装 Windows。不会修改任何文件。"),
+                Tr(L"安全演示"),MB_OKCANCEL|MB_ICONINFORMATION|MB_DEFBUTTON2)!=IDOK) return;
             f.checked=false; f.busy=true;
             v.status=Tr(L"正在演示进度，不会更改任何文件");
             percent=0;
@@ -236,6 +279,19 @@ public:
             if (id==L"BootCheck" || id==L"UsbCheck" || id==L"Acknowledge" ||
                 id==L"Silent" || id==L"EspChk" || id==L"Universal" || id==L"VerifyCheck") redraw();
         } else if (msg.sType==DUI_MSGTYPE_ITEMSELECT) {
+            if (f.task==Task::Quick && f.inTask()) {
+                if(id==L"QuickIsoBox") {
+                    quickRead=false;
+                    rendering=true;
+                    bool ten=selection(m_PaintManager,L"QuickIsoBox")==1;
+                    choices(m_PaintManager,L"QuickEditionBox",
+                        {ten?Tr(L"1 · Windows 10 专业版"):Tr(L"1 · Windows 11 专业版"),
+                         ten?Tr(L"2 · Windows 10 家庭版"):Tr(L"2 · Windows 11 家庭版")},0);
+                    rendering=false;
+                }
+                if(id!=L"QuickDiskBox") select(m_PaintManager,L"QuickDiskBox",0);
+                f.checked=false;
+            }
             if (id==L"MethodBox" && selection(m_PaintManager,L"MethodBox")==2)
                 check(m_PaintManager,L"Silent",false);
             if (id==L"FormatBox" && raw.size()>=4) {
@@ -314,6 +370,26 @@ public:
             press(L"BackBtn");
         }
         press(L"HelpBtn");dump(L"help");
+        press(L"HomeBtn");press(L"QuickTask");dump(L"quick-desktop");
+        if(get(L"QuickRead")->IsEnabled() || get(L"NextBtn")->IsVisible()) return 25;
+        v.demo=true;
+        redraw();dump(L"quick-iso");
+        press(L"QuickRead");dump(L"quick-editions");
+        press(L"NextBtn");dump(L"quick-empty");
+        if(get(L"NextBtn")->IsEnabled()) return 21;
+        select(m_PaintManager,L"QuickDiskBox",1);redraw();dump(L"quick-disk");
+        press(L"QuickRefresh");
+        if (get(L"NextBtn")->IsEnabled()) return 26;
+        select(m_PaintManager,L"QuickDiskBox",1);redraw();
+        press(L"NextBtn");dump(L"quick-review");
+        if (get(L"MainAction")->IsEnabled() || get(L"AdvancedBtn")->IsVisible()) return 22;
+        press(L"Acknowledge");
+        press(L"BackBtn");press(L"NextBtn");
+        if (get(L"MainAction")->IsEnabled()) return 23;
+        press(L"Acknowledge");press(L"MainAction");
+        for(int i=0;i<50;++i) ::SendMessage(m_hWnd,WM_TIMER,1,0);
+        if (f.page!=Page::Result || get(L"MainAction")->IsVisible()) return 24;
+        dump(L"quick-done");
         return 0;
     }
 #endif
@@ -338,7 +414,7 @@ int WINAPI wWinMain(HINSTANCE inst,HINSTANCE,LPWSTR args,int) {
     }
     main_skin::SetScale(s);
     Demo wnd;
-    HWND h=wnd.Create(nullptr,Tr(L"芥子还原 · 安全演示"),WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN,
+    HWND h=wnd.Create(nullptr,Tr(L"芥子还原 · 懒人版 · 安全演示"),WS_POPUP|WS_CLIPSIBLINGS|WS_CLIPCHILDREN,
                       WS_EX_APPWINDOW,0,0,main_skin::W(),main_skin::H());
     if (!h) return 2;
     if (auto icon=LoadIconW(inst,MAKEINTRESOURCEW(1))) {

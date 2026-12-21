@@ -6,6 +6,7 @@
 #include "main_form.h"
 
 #include <shobjidl.h>
+#include <commdlg.h>
 #include <shellapi.h>
 
 #include "gui/ui_skin.h"
@@ -191,7 +192,7 @@ void CMainForm::PackSelfFlow() {
         return;
     }
     wchar_t defName[96] = {};
-    swprintf(defName, 96, L"%ls%hs.exe", Tr(L"芥子还原"), SEEDRECOVER_VERSION);
+    swprintf(defName, 96, L"%ls.exe", Tr(L"芥子还原-懒人版"));
     std::wstring out;
     {
         IFileSaveDialog* pDlg = nullptr;
@@ -358,6 +359,33 @@ void CMainForm::ExtractSelfFlow() {
             MessageBoxW(m_hWnd, msg, Tr(L"解压到文件夹"),
                         MB_OK | MB_ICONINFORMATION);
         });
+}
+
+void CMainForm::QuickPick() {
+    if (m_busy || m_flow.task!=wizard::Task::Quick || m_flow.page!=wizard::Page::File) return;
+    bool failed=false;
+    auto iso=PickIsoFile(m_hWnd,&failed);
+    if (failed) {
+        // Minimal PE images may lack the COM shell dialog.
+        wchar_t file[MAX_PATH]{};
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize=sizeof(ofn);
+        ofn.hwndOwner=m_hWnd;
+        ofn.lpstrFilter=L"Windows ISO (*.iso)\0*.iso\0\0";
+        ofn.lpstrFile=file;
+        ofn.nMaxFile=MAX_PATH;
+        ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
+        // Keep the fallback optional so minimal WinPE can still start the GUI.
+        HMODULE lib=::LoadLibraryW(SysToolPath(L"comdlg32.dll").c_str());
+        auto raw=lib?::GetProcAddress(lib,"GetOpenFileNameW"):nullptr;
+        decltype(&::GetOpenFileNameW) open=nullptr;
+        static_assert(sizeof(raw)==sizeof(open));
+        std::memcpy(&open,&raw,sizeof(open));
+        if (!open) SetStatus(Tr(L"文件对话框创建失败"));
+        else if (open(&ofn)) iso=file;
+        if (lib) ::FreeLibrary(lib);
+    }
+    if (!iso.empty()) QuickScan(iso);
 }
 
 void CMainForm::ExtractIsoFlow(const std::wstring& path) {

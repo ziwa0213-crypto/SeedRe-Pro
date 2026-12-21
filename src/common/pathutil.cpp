@@ -84,7 +84,7 @@ std::wstring PortableOriginDir() {
         !origin[0])
         return std::wstring();
     std::wstring d(origin);
-    while (!d.empty() && (d.back() == L'\\' || d.back() == L'/'))
+    while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/'))
         d.pop_back();
     return d;
 }
@@ -187,7 +187,7 @@ std::wstring DriversRoot() {
     if (GetEnvironmentVariableW(L"ZJ_ORIGIN_DIR", origin, MAX_PATH) > 0 &&
         origin[0]) {
         std::wstring d(origin);
-        while (!d.empty() && (d.back() == L'\\' || d.back() == L'/'))
+        while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/'))
             d.pop_back();
         if (!d.empty()) {
             const std::wstring cand = d + L"\\Drivers";

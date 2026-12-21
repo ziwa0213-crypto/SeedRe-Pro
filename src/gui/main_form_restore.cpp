@@ -127,7 +127,7 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
 
     const wchar_t tgt = part.letter.empty() ? 0 : part.letter[0];
     const std::wstring exeDir = ExeDir();
-    // 单文件（便携）版：真身被解包到 %LOCALAPPDATA%\SeedRecover\app，那不是用户
+    // 单文件（便携）版：真身被解包到 %LOCALAPPDATA%\SeedRecoverEasy\app，那不是用户
     // 眼里的"软件所在文件夹"。用户 2026-11-09 规格：单文件运行时**就直接放在
     // 单文件旁边**，不再建 images 子目录。
     const bool portable = seedrecover::IsPortableRuntime();

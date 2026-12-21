@@ -732,6 +732,13 @@ static int RestorePreflight(StageCtx& c) {
             return 5;
         }
         LogInfo("image-verify: full pass");
+    } else if (req.verifiedInstallTarget) {
+        if (req.path != RestorePath::InPlace || !IsWinPE() || espIndex>0 || eaIndex>0 ||
+            !req.verifiedInstallTarget()) {
+            err = Tr("写入前目标硬盘或安装文件发生变化，已停止。");
+            return 4;
+        }
+        LogInfo("image-verify: pinned install image verified before partitioning");
     } else {
         LogWarn("image-verify: skipped (explicit opt-in off) — 镜像未校验");
     }

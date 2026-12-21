@@ -54,7 +54,8 @@ void CMainForm::PopulatePartitions(const std::vector<DiskInfo>& disks) {
     if (!pCombo) return;
 
     ClearReview();
-    if (m_flow.page==wizard::Page::Review || m_flow.page==wizard::Page::Advanced)
+    if (m_flow.task!=wizard::Task::Quick &&
+        (m_flow.page==wizard::Page::Review || m_flow.page==wizard::Page::Advanced))
         m_flow.visit(wizard::Page::Partition);
     if (&disks != &m_diskSnapshot) m_diskSnapshot=disks;
     m_partsScanning=false;

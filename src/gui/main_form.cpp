@@ -485,9 +485,7 @@ void CMainForm::StartupLazyWork(bool showUsb, unsigned gen) {
     }
     // 收集完成后再查救援层失败回执（依赖 logs\collected）。
     ::PostMessage(m_hWnd, WM_CHECK_RESCUE, 0, 0);
-    // Single-file update check runs after the first frame and after the normal
-    // startup diagnostics; it never blocks the UI and never starts a download.
-    CheckUpdatesInBackground();
+    // This local build has no release feed.
 }
 
 // ────────────────── pre-message filter：Ctrl+Tab 切模式 ──────────────────
@@ -581,7 +579,6 @@ LRESULT CMainForm::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
         ShowSafeBootExitNotice();
         ShowPendingTaskNotice();
     }
-    if (msg == WM_UPDATE_AVAILABLE) return OnUpdateAvailable(wParam, lParam);
     if (msg == WM_STARTUP_LAZY) {
         // 界面已显示：先刷新「安装到启动」状态（走后台快照，不再同步查 BCD），
         // 再起后台线程做 diag/收集/清理/枚举（见 StartupLazyWork）。
@@ -644,7 +641,8 @@ LRESULT CMainForm::HandleMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     if (msg == WM_SKIN_EMPTY_PARTITION) {
         // 分区下拉为空时被点击（2026-10-20）：直接打开发分区向导。
-        if (!m_busy && !m_backupMode && !WizardView().bootOnly && !m_partsScanning && m_parts.empty() &&
+        if (m_flow.task!=wizard::Task::Quick && !m_busy && !m_backupMode && !WizardView().bootOnly &&
+            !m_partsScanning && m_parts.empty() &&
             m_flow.page==wizard::Page::Partition) OpenInitDiskWizard();
         return 0;
     }
@@ -759,7 +757,7 @@ void CMainForm::HandleTooltipMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 LRESULT CMainForm::HandleImagePathEditMessage(UINT msg, WPARAM wParam) {
-    if (m_busy || m_rendering || m_flow.page!=wizard::Page::File) return 0;
+    if (m_flow.task==wizard::Task::Quick || m_busy || m_rendering || m_flow.page!=wizard::Page::File) return 0;
     if (msg == WM_COMMAND && HIWORD(wParam) == EN_SETFOCUS) {
         // 点击/Tab 进入镜像输入框（还原模式）→ 若上次「搜索」有结果，在输入框
         // 下方弹下拉列表供选择（用户 2026-09-30 规格：点输入框可下拉选择某一个）。

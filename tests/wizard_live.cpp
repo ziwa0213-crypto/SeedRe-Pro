@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include "common/i18n.h"
+#include "common/version.h"
 #include "common/selfarch.h"
 #include "gui/main_form.h"
 #include "gui/wizard_view.h"
@@ -12,6 +13,8 @@
 #include "gui/passwd_dlg.h"
 #include "gui/instance_dlg.h"
 #include "wim/wim.h"
+#include "iso_fixture.h"
+#include "common/singleton.h"
 using namespace seedrecover;
 
 bool ShowReturnOldFlow(HWND,wchar_t) { ::ExitProcess(101); }
@@ -60,6 +63,82 @@ class WizardGuiTest : public CMainForm {
         auto* c=ctrl(id);
         if (!c->IsVisible() || !c->IsEnabled()) fprintf(stderr,"cannot press %ls\n",id);
         VERIFY_UI(c->IsVisible() && c->IsEnabled() && c->Activate());
+    }
+    void quickControls() {
+        // Inject synthetic selections, without entering the real scan/prepare/start handlers.
+        using wizard::Page;
+        using wizard::Task;
+        namespace q=seedrecover::quick;
+        VERIFY_UI(ctrl(L"QuickTask")->IsVisible() && ctrl(L"QuickTask")->IsEnabled());
+        m_pe=false;
+        OpenTask(Task::Quick);
+        VERIFY_UI(!ctrl(L"QuickRead")->IsEnabled() && !m_flow.partition && !m_flow.acceptDrop());
+        show(L"quick-desktop");
+        q::Iso iso;
+        iso.path=L"E:\\ISO\\Windows 11.iso";
+        iso.entry.firstEntryPath=L"sources\\install.wim";
+        iso.entry.totalBytes=5*q::GiB;
+        m_quick.found.push_back(iso);
+        iso.path=L"E:\\Win10.iso";
+        m_quick.found.push_back(iso);
+        m_quick.iso=0;
+        RebuildQuick();UpdateMainAction();
+        VERIFY_UI(!ctrl(L"QuickRead")->IsEnabled() && !m_flow.canNext());
+        m_pe=true;UpdateMainAction();SetIdleStatus();
+        VERIFY_UI(ctrl(L"QuickRead")->IsEnabled() && !ctrl(L"NextBtn")->IsVisible());
+        show(L"quick-iso");
+        auto media=std::make_shared<q::Prepared>();
+        media->owner=std::make_shared<q::Staging>();
+        media->iso=m_quick.found.front();
+        ImageDesc edition;
+        edition.index=1;edition.name=L"Windows 11 Home";edition.arch=9;
+        edition.osMajor=10;edition.sizeBytes=22*q::GiB;
+        media->editions.push_back(edition);
+        edition.index=2;edition.name=L"Windows 11 Pro";
+        media->editions.push_back(edition);
+        m_quick.prepared=media;
+        m_quick.edition=0;
+        RebuildQuick();UpdateMainAction();SetIdleStatus();
+        VERIFY_UI(ctrl(L"QuickEditionBox")->IsVisible() && m_flow.canNext());
+        VERIFY_UI(static_cast<CComboUI*>(ctrl(L"QuickEditionBox"))->SelectItem(1,false,true));
+        VERIFY_UI(m_quick.edition==1 && m_flow.canNext() && !m_flow.partition);
+        show(L"quick-editions");
+        DiskInfo disk;
+        disk.index=7;disk.serial=L"TEST-0007";disk.sizeBytes=512*q::GiB;disk.model=L"Sample SSD";
+        disk.parts=m_parts;
+        for(auto& p:disk.parts) {p.diskIndex=7;p.isSystem=false;}
+        m_quick.targets.push_back({disk,q::layout(disk,true,edition.sizeBytes),false});
+        ChangePage(Page::Partition);
+        auto* disks=static_cast<CComboUI*>(ctrl(L"QuickDiskBox"));
+        VERIFY_UI(disks->GetCount()==2 && disks->GetCurSel()==0 && !m_flow.canNext());
+        VERIFY_UI(!ctrl(L"PartitionBox")->IsVisible() && !ctrl(L"UsbCheck")->IsVisible());
+        show(L"quick-empty");
+        VERIFY_UI(disks->SelectItem(1,false,true));
+        VERIFY_UI(m_quick.disk==0 && m_flow.canNext());
+        show(L"quick-disk");
+        press(L"NextBtn");
+        VERIFY_UI(!m_flow.canRun() && m_flow.page==Page::Review && !ctrl(L"AdvancedBtn")->IsVisible());
+        VERIFY_UI(WizardView().part.find(L"Sample SSD")!=std::wstring::npos &&
+                  WizardView().image.find(L"Pro")!=std::wstring::npos);
+        show(L"quick-review");
+        press(L"Acknowledge");
+        VERIFY_UI(m_flow.canRun() && m_reviewed.find(L"TEST-0007")!=std::wstring::npos);
+        ++m_quick.targets[0].disk.parts.front().offsetBytes;UpdateMainAction();
+        VERIFY_UI(!m_flow.checked && !ctrl(L"MainAction")->IsEnabled());
+        press(L"Acknowledge");
+        m_quick.targets[0].disk.serial=L"TEST-CHANGED";UpdateMainAction();
+        VERIFY_UI(!m_flow.checked && !ctrl(L"MainAction")->IsEnabled());
+        press(L"Acknowledge");press(L"BackBtn");
+        VERIFY_UI(m_flow.page==Page::Partition && !m_flow.canRun());
+        press(L"NextBtn");VERIFY_UI(!m_flow.checked);
+        press(L"BackBtn");press(L"BackBtn");
+        VERIFY_UI(m_flow.page==Page::File);
+        VERIFY_UI(static_cast<CComboUI*>(ctrl(L"QuickEditionBox"))->SelectItem(0,false,true));
+        VERIFY_UI(m_quick.targets.empty() && m_quick.disk==-1 && !m_flow.partition);
+        VERIFY_UI(static_cast<CComboUI*>(ctrl(L"QuickIsoBox"))->SelectItem(1,false,true));
+        VERIFY_UI(!m_quick.prepared && !m_flow.canNext() && !m_flow.checked);
+        press(L"HomeBtn");
+        VERIFY_UI(m_quick.found.empty() && !m_quick.selected());
     }
     void keyboardAndMouse() {
         LRESULT result=0;
@@ -140,6 +219,16 @@ public:
     void run(const std::wstring& wim) {
         VERIFY_UI(!m_busy && m_flow.page==wizard::Page::Home && !ctrl(L"PartitionBox")->IsVisible());
         show(L"home");
+        wchar_t caption[512]{};
+        VERIFY_UI(::GetWindowTextW(m_hWnd,caption,512)>0);
+        const std::wstring product=IsSourceLang()?L"芥子还原 · 懒人版":L"SeedRe Easy";
+        const std::wstring edition=IsSourceLang()?L"懒人版":L"Easy";
+        VERIFY_UI(std::wstring(caption).find(L" - "+product)!=std::wstring::npos);
+        VERIFY_UI(ctrl(L"Edition")->IsVisible() && ctrl(L"Edition")->GetText()==edition.c_str());
+        VERIFY_UI(m_PaintManager.FindControl(L"VersionLabel")==nullptr);
+        VERIFY_UI(std::wstring(caption).find(SEEDRECOVER_VERSION_W)==std::wstring::npos);
+        printf("PASS: Easy edition in window title and sidebar, no public build number\n");
+        quickControls();
         keyboardAndMouse();
         show(L"install");
         VERIFY_UI(!ctrl(L"NextBtn")->IsEnabled());
@@ -353,6 +442,65 @@ public:
     }
 };
 
+void quickMediaFixture(const std::wstring& home,const std::wstring& wim) {
+    namespace q=seedrecover::quick;
+    const auto dir=home+L"\\isolated";
+    const auto nested=dir+L"\\images";
+    VERIFY_UI(::CreateDirectoryW(dir.c_str(),nullptr) && ::CreateDirectoryW(nested.c_str(),nullptr));
+    const auto iso=nested+L"\\sample.ISO";
+    FILE* f=_wfopen(wim.c_str(),L"rb");
+    VERIFY_UI(f && !fseek(f,0,SEEK_END));
+    const auto bytes=ftell(f);
+    VERIFY_UI(bytes>0 && bytes<64*1024);
+    rewind(f);
+    std::vector<uint8_t> image(bytes);
+    VERIFY_UI(fread(image.data(),1,image.size(),f)==image.size());
+    fclose(f);
+    IsoBuilder builder;
+    builder.Make({{"INSTALL.WIM;1",image}});
+    f=_wfopen(iso.c_str(),L"wb");
+    VERIFY_UI(f && fwrite(builder.data.data(),1,builder.data.size(),f)==builder.data.size());
+    fclose(f);
+    const auto bad=dir+L"\\not-windows.iso";
+    f=_wfopen(bad.c_str(),L"wb");VERIFY_UI(f);fputs("fake",f);fclose(f);
+    auto ok=[](int,const std::wstring&){return true;};
+    auto stop=[](int,const std::wstring&){return false;};
+    bool limited=false;
+    VERIFY_UI(q::discover({dir},stop,limited).empty());
+    auto found=q::discover({dir},ok,limited);
+    VERIFY_UI(!limited && found.size()==1 && found[0].entry.totalBytes==image.size());
+    std::wstring why;
+    q::Prepared prepared;
+    VERIFY_UI(!q::readInstallFile(found[0],prepared,stop,why) && !prepared.owner);
+    VERIFY_UI(q::readInstallFile(found[0],prepared,ok,why));
+    VERIFY_UI(prepared.owner && prepared.editions.size()==2 && prepared.editions[1].index==2);
+    VERIFY_UI(prepared.editions[1].name.find(L"Pro")!=std::wstring::npos);
+    WimEngine engine;
+    VERIFY_UI(engine.ok() && engine.Verify(prepared.file.canonicalPath,{})==0);
+    const auto temp=prepared.file.canonicalPath;
+    for(const auto& name:{iso,temp}) {
+        HANDLE writer=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            nullptr,OPEN_EXISTING,0,nullptr);
+        VERIFY_UI(writer==INVALID_HANDLE_VALUE && GetLastError()==ERROR_SHARING_VIOLATION);
+    }
+    VERIFY_UI(GetFileAttributesW(temp.c_str())!=INVALID_FILE_ATTRIBUTES);
+    prepared={};
+    VERIFY_UI(GetFileAttributesW(temp.c_str())==INVALID_FILE_ATTRIBUTES);
+    VERIFY_UI(GetFileAttributesW(iso.c_str())!=INVALID_FILE_ATTRIBUTES);
+    auto changed=found[0];++changed.identity.fileBytes;
+    VERIFY_UI(!q::readInstallFile(changed,prepared,ok,why) && !prepared.owner);
+    auto cancelled=[](int pct,const std::wstring&){return pct<98;};
+    VERIFY_UI(!q::readInstallFile(found[0],prepared,cancelled,why));
+    WIN32_FIND_DATAW match{};
+    auto iter=FindFirstFileW((nested+L"\\SeedRe-*").c_str(),&match);
+    VERIFY_UI(iter==INVALID_HANDLE_VALUE);
+    q::Outcome result;
+    int calls=0;
+    q::RunQuickInstall({},[&](int,const std::wstring&){++calls;return true;},result);
+    VERIFY_UI(!result.success && !result.touched && calls==0 && !result.reason.empty());
+    printf("PASS: isolated ISO discovery, two WIM editions, full verification, cleanup, cancellation, unconfirmed refusal\n");
+}
+
 int wmain(int argc,wchar_t** argv) {
     if (argc!=3) return 2;
     const std::wstring testHome=argv[1];
@@ -369,6 +517,7 @@ int wmain(int argc,wchar_t** argv) {
     VERIFY_UI(engine.ok());
     VERIFY_UI(engine.Capture(source,wim,"fast",L"Windows 11 Home",false,L"",{})==0);
     VERIFY_UI(engine.Append(source,wim,"fast",L"Windows 11 Pro",false,L"",{})==0);
+    quickMediaFixture(testHome,wim);
     main_skin::SetScale(main_skin::ScaleForDpi(_wtoi(argv[2])));
     WizardGuiTest host;
     HWND h=host.Create(nullptr,L"Test",WS_POPUP,WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE,-24000,-24000,main_skin::W(),main_skin::H());

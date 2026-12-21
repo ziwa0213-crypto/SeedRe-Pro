@@ -202,6 +202,8 @@ void WriteFileOnly(const char* level, const std::string& msg) {
 
 }  // namespace
 
+std::wstring ActiveLogPath() { return g_logFile; }
+
 void LogInit(const std::wstring& logDir) {
     CreateDirectoryW(logDir.c_str(), nullptr);
     SYSTEMTIME st = {};

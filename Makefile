@@ -5,7 +5,7 @@
 #   $env:Path = "D:\Prog\ProgIDE\mingw64\bin;" + $env:Path
 #   mingw32-make -f Makefile package        # ★ 发布包：32 位通用启动器（根）+ x64/ + x86 兼容入口 + 共享资源
 #   mingw32-make -f Makefile portable       # ★ 单文件包，输出到 dist 和 RELEASE_DIR
-#   mingw32-make -f Makefile release        # ★ 上游版本递增流程，复编本向导版请用 build-wizard.ps1
+#   mingw32-make -f Makefile release        # ★ 上游版本递增流程，本地构建请用 build-wizard.ps1
 #   mingw32-make -f Makefile all            # 仅 x64 真程序 → dist/x64
 #   mingw32-make -f Makefile ARCH=x86 all   # 仅 x86 兼容程序 → dist/*_x86.exe
 #   mingw32-make -f Makefile check          # 单元测试（纯逻辑，零依赖）
@@ -150,7 +150,7 @@ LDFLAGS  = -static -mconsole -s
 LDLIBS   = -L$(WIMLIB) -l:libwim-15.dll -ladvapi32 -lole32 -loleaut32 -lwbemuuid -lshell32 -luuid -lgdi32 -lntdll -lversion -lbcrypt -lwinhttp
 
 # ---- 应用模块静态库（CLI 与 GUI 共用，避免双份编译 ODR 问题） ----
-APP_SRC = src/disk/disk.cpp src/disk/partinit.cpp src/disk/partinit_identity.cpp src/disk/partscript.cpp src/disk/mbrcode.cpp src/disk/iso9660.cpp src/disk/udf.cpp src/wim/wim.cpp src/wim/exclude.cpp \
+APP_SRC = src/app/quick_media.cpp src/app/quick_install.cpp src/disk/quick_disk.cpp src/disk/disk.cpp src/disk/partinit.cpp src/disk/partinit_identity.cpp src/disk/partscript.cpp src/disk/mbrcode.cpp src/disk/iso9660.cpp src/disk/udf.cpp src/wim/wim.cpp src/wim/exclude.cpp \
       src/common/process.cpp src/common/logger.cpp src/common/progress.cpp \
       src/common/singleton.cpp src/common/sysinfo.cpp src/common/zip.cpp \
       src/common/selfarch.cpp src/common/crash.cpp src/common/vss.cpp src/common/vss_diag.cpp src/common/vss_wmi.cpp src/common/wait.cpp src/common/i18n.cpp src/common/crypt.cpp src/common/portable_cache.cpp src/common/update.cpp src/common/lzma_codec.cpp \
@@ -210,7 +210,7 @@ DUI_LIB = $(OBJDIR)/libduilib.a
 include tools/duilib.mk
 
 # ---- GUI（windows，经典 Duilib） ----
-GUI_SRC = src/gui/main_win.cpp src/gui/main_form.cpp src/gui/main_form_notice.cpp src/gui/main_form_bootmenu.cpp src/gui/main_form_tools.cpp src/gui/main_form_image.cpp src/gui/main_form_restore.cpp src/gui/main_form_backup.cpp src/gui/main_form_ui.cpp src/gui/main_form_update.cpp src/gui/ui_skin.cpp src/gui/wizard_paint.cpp src/gui/wizard_view.cpp src/gui/ui_foreground.cpp src/gui/instance_dlg.cpp src/gui/confirm_dlg.cpp src/gui/passwd_dlg.cpp src/gui/imgsearch.cpp src/gui/initdisk_dlg.cpp src/gui/iso_progress_dlg.cpp
+GUI_SRC = src/gui/main_win.cpp src/gui/main_form_quick.cpp src/gui/main_form.cpp src/gui/main_form_notice.cpp src/gui/main_form_bootmenu.cpp src/gui/main_form_tools.cpp src/gui/main_form_image.cpp src/gui/main_form_restore.cpp src/gui/main_form_backup.cpp src/gui/main_form_ui.cpp src/gui/main_form_update.cpp src/gui/ui_skin.cpp src/gui/wizard_paint.cpp src/gui/wizard_view.cpp src/gui/ui_foreground.cpp src/gui/instance_dlg.cpp src/gui/confirm_dlg.cpp src/gui/passwd_dlg.cpp src/gui/imgsearch.cpp src/gui/initdisk_dlg.cpp src/gui/iso_progress_dlg.cpp
 GUI_OUT = $(DISTDIR)/$(GUI_NAME)
 GUI_INCLUDES = -Isrc -isystem $(DUI_ROOT) -isystem $(DUI_ROOT)/Control -isystem $(DUI_ROOT)/Core -isystem $(DUI_ROOT)/Layout -isystem $(DUI_ROOT)/Utils
 # duilib 头文件对 ISO 一致性要求宽松，故保留 -fpermissive（仅作用于 include 链里的
@@ -430,6 +430,9 @@ RESCUE_SRC = src/common/version.h $(wildcard bootfiles/alpine/*) \
 
 rescue-payload: $(RESCUE_CPIO)
 
+ifeq ($(REUSE_RESCUE),1)
+$(RESCUE_CPIO): bootfiles/initramfs-base.cpio.gz tools/repack-rescue.py tools/rescue_base.py
+endif
 $(RESCUE_CPIO): $(RESCUE_SRC)
 ifeq ($(REUSE_RESCUE),1)
 	$(PYTHON) tools/repack-rescue.py
@@ -454,6 +457,7 @@ check: all $(TEST_BIN) $(CLI_OUT) $(GUI_OUT) $(CHECK_OUT) $(OBJDIR)/wim_append_p
 	$(PYTHON) tools/test-wim-append.py "$(OBJDIR)/wim_append_probe.exe" "$(DISTDIR)"
 	$(PYTHON) tools/test-wim-extract.py "$(OBJDIR)/wim_extract_probe.exe" "$(DISTDIR)"
 	$(PYTHON) tests/test_version.py
+	$(PYTHON) tests/test_source_inputs.py
 	$(PYTHON) tests/test_portable_publish.py
 	$(PYTHON) tests/test_portable_cli_handles.py
 	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tests/test_workspace_snapshot.ps1
@@ -466,6 +470,7 @@ check: all $(TEST_BIN) $(CLI_OUT) $(GUI_OUT) $(CHECK_OUT) $(OBJDIR)/wim_append_p
 	$(PYTHON) tools/check-widths.py
 	$(PYTHON) tests/test_main_skin.py
 	$(PYTHON) tests/test_wizard_flow.py
+	$(PYTHON) tests/test_quick_install.py
 	$(SELF) -f Makefile ARCH=$(ARCH) wizard-test
 # Check toolbox command mapping and task-specific options.
 	$(PYTHON) tests/test_menu_text.py
@@ -590,9 +595,9 @@ package: ea-apply boot-cleanup launchers updater build/portable_stub.exe build/p
 sha256:
 	$(PYTHON) tools/write-sha256.py dist
 
-# ---- 单文件（便携）版：CRT-free x86 入口 + ZJF4/LZMA（兼读旧 ZJF1/2/3）----
+# ---- 单文件（便携）版：CRT-free x86 和原生 x64 入口 + ZJF4/LZMA（兼读旧 ZJF1/2/3）----
 # 交付形态：dist\SeedRecover-Portable.exe（GUI）/ SeedRecover-Portable-CLI.exe（命令行）。
-# 解压到 **固定目录** %LOCALAPPDATA%\SeedRecover\app（不是随机 %TEMP%）：
+# 解压到 **固定目录** %LOCALAPPDATA%\SeedRecoverEasy\app（不是随机 %TEMP%）：
 #   · 日志/语言包/皮肤/救援载荷的位置在多次运行之间保持稳定；
 #   · 单文件找不到镜像的问题已在 imgsearch 修掉（TEMP 运行兜底扫非系统盘）。
 # 7-Zip 只是**构建期工具**（与 Python/QEMU 同类），不随产品分发。
@@ -643,8 +648,34 @@ $(PORTABLE_STUB_GUI): src/tools/portable_bootstrap.c src/tools/portable_runtime_
 	$(X86_PATH) $(MINGW32)/bin/i686-w64-mingw32-gcc -Os -std=c11 $(WARN_FLAGS) -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib $< build/bootstrap_gui.o $(PORTABLE_RC) $(VI_X86_DIR)/portable_stub_gui.o -o $@ -mwindows -s -Wl,-e,_PortableEntry@0 -lkernel32 -lshell32 -luser32 -lgcc
 
 
-# Keep local wizard artifacts in RELEASE_DIR. No publication or remote upload.
-portable: package $(PORTABLE_STUB) $(PORTABLE_STUB_GUI)
+
+# 64-bit WinPE may not have WOW64. Use a native outer EXE, native worker
+# and the x64 private runtime. Both launchers use the exact same app payload.
+PORTABLE64_GUI = build/portable_x64_gui.exe
+PORTABLE64_WORKER = build/portable_x64_worker.exe
+PORTABLE64_RC = build/portable_x64_rc.o
+PORTABLE64_VI = build/versioninfo/portable_x64_vi.o
+LZMA64_OBJS = $(addprefix build/lzma/,$(addsuffix .o,$(LZMA_NAMES)))
+$(PORTABLE64_VI): $(VI_RC_PSTUB_GUI)
+	$(X64_PATH) $(MINGW64)/bin/windres.exe -F pe-x86-64 -I . $< -o $@
+$(PORTABLE64_RC): src/tools/portable.rc resources/SeedRecover.ico
+	@if not exist build mkdir build
+	$(X64_PATH) $(MINGW64)/bin/windres.exe -F pe-x86-64 -I . -I resources $< -o $@
+$(PORTABLE64_WORKER): src/tools/portable_main.cpp src/common/portable_cache.cpp src/common/portable_cache.h src/common/xpress.h src/common/lzma_codec.cpp src/common/lzma_codec.h src/common/wait.cpp src/common/wait.h $(LZMA64_OBJS) src/common/i18n.cpp src/common/selfarch.cpp $(PORTABLE64_RC) $(PORTABLE64_VI)
+	$(X64_PATH) $(MINGW64)/bin/x86_64-w64-mingw32-g++ $(CXXFLAGS) $< src/common/portable_cache.cpp src/common/wait.cpp src/common/lzma_codec.cpp $(LZMA64_OBJS) src/common/i18n.cpp src/common/selfarch.cpp $(PORTABLE64_RC) $(PORTABLE64_VI) -o $@ -static -municode -mwindows -s -lshell32 -luser32 -lbcrypt
+build/bootstrap_x64.rc: $(PORTABLE64_WORKER) tools/gen-bootstrap-resources.py src/tools/portable_runtime_files.inc $(wildcard third_party/ucrt/x64/*.dll)
+	$(PYTHON) tools/gen-bootstrap-resources.py "$(PORTABLE64_WORKER)" "$@" --arch x64
+build/bootstrap_x64.o: build/bootstrap_x64.rc
+	$(X64_PATH) $(MINGW64)/bin/windres.exe -F pe-x86-64 $< -o $@
+$(PORTABLE64_GUI): src/tools/portable_bootstrap.c src/tools/portable_runtime_files.inc build/bootstrap_x64.o $(PORTABLE64_RC) $(PORTABLE64_VI)
+	$(X64_PATH) $(MINGW64)/bin/x86_64-w64-mingw32-gcc -Os -std=c11 $(WARN_FLAGS) -DUNICODE -D_UNICODE -D_WIN32_WINNT=0x0601 -ffreestanding -fno-builtin -fno-stack-protector -nostdlib $< build/bootstrap_x64.o $(PORTABLE64_RC) $(PORTABLE64_VI) -o $@ -mwindows -s -Wl,-e,PortableEntry -lkernel32 -lshell32 -luser32 -lgcc
+
+.PHONY: native-gui
+native-gui: $(PORTABLE64_GUI)
+	$(PYTHON) tools/check-portable-imports.py --arch x64 --objdump "$(MINGW64)/bin/objdump.exe" "$(PORTABLE64_GUI)"
+
+# Local outputs only. No upload or remote publishing.
+portable: package $(PORTABLE_STUB) $(PORTABLE_STUB_GUI) native-gui
 	$(PYTHON) tools/check-portable-imports.py --objdump "$(MINGW32)/bin/objdump.exe" "$(PORTABLE_STUB)" "$(PORTABLE_STUB_GUI)"
 	@echo === portable: single-file pack (GUI=no console flash) ===
 # Clean up any runtime artifacts before each portable build.
@@ -652,6 +683,7 @@ portable: package $(PORTABLE_STUB) $(PORTABLE_STUB_GUI)
 	@$(PYTHON) tools/check-pack-hygiene.py --clean dist
 	@if not exist "$(subst /,\,$(RELEASE_DIR))" mkdir "$(subst /,\,$(RELEASE_DIR))"
 	$(PYTHON) tools/portable-pack.py "$(PORTABLE_STUB_GUI)" "$(PORTABLE_OUT)" dist "$(RELEASE_DIR)"
+	$(PYTHON) tools/portable-pack.py "$(PORTABLE64_GUI)" "build/SeedRecover-Portable-x64.exe" dist "$(RELEASE_DIR)"
 	@echo === portable: single-file pack (CLI=exit codes) ===
 	@$(PYTHON) tools/check-pack-hygiene.py --clean dist
 	$(PYTHON) tools/portable-pack.py "$(PORTABLE_STUB)" "$(PORTABLE_CLI)" dist
@@ -659,7 +691,8 @@ portable: package $(PORTABLE_STUB) $(PORTABLE_STUB_GUI)
 	$(PYTHON) tools/write-sha256.py dist
 	$(PYTHON) tools/check-dist.py dist
 	powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools/check-icons.ps1 -Path dist -RequirePortable
-	$(PYTHON) tools/package-source.py --out-dir "$(RELEASE_DIR)" --repo $(UPDATE_REPO) --version $(VERSION)
+	$(PYTHON) tools/package-source.py --out-dir "$(RELEASE_DIR)" --version $(VERSION)
+	$(PYTHON) tools/check-local-release.py "$(RELEASE_DIR)"
 
 # ---- 制品/CLI 冒烟（需先 package/all；不碰磁盘）----
 dist-check:
@@ -690,7 +723,7 @@ update-manifest:
 	$(PYTHON) tools/update-manifest.py --dist dist --repo $(UPDATE_REPO) --version $(VERSION)
 
 source-package:
-	$(PYTHON) tools/package-source.py --out-dir "$(RELEASE_DIR)" --repo $(UPDATE_REPO) --version $(VERSION)
+	$(PYTHON) tools/package-source.py --out-dir "$(RELEASE_DIR)" --version $(VERSION)
 
 .PHONY: all cli gui wimcheck clean package check crash-test smoke drill sha256 dist-check smoke-cli release dist-skin updater update-manifest source-package
 

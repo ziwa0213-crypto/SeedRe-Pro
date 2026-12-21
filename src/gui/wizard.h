@@ -5,7 +5,7 @@
 // Navigation and execution gates are deliberately independent of Win32.
 // The UI and the isolated demo use exactly the same transition table.
 namespace wizard {
-enum class Task { Install, Restore, Backup, Boot, Verify };
+enum class Task { Install, Restore, Backup, Boot, Verify, Quick };
 enum class Page { Home, File, Partition, Review, Advanced, Tools, Group, Help, Result };
 inline Page first(Task t) { return t == Task::Backup ? Page::Partition : Page::File; }
 inline Page second(Task t) { return t == Task::Backup ? Page::File : Page::Partition; }
@@ -29,11 +29,12 @@ struct State {
     void open(Task t) {
         if (busy) return;
         task = t;
+        if(t==Task::Quick) partition=false;
         file = false;
         visit(first(task));
     }
     bool acceptDrop() const {
-        return !busy && (page == Page::Home || (page == Page::File && task != Task::Backup));
+        return !busy && (page == Page::Home || (page == Page::File && task != Task::Backup && task != Task::Quick));
     }
     bool canNext() const {
         if (busy || task == Task::Verify) return false;
@@ -56,7 +57,7 @@ struct State {
         return true;
     }
     void advanced() {
-        if (page == Page::Review && task != Task::Boot && task != Task::Verify && file && partition) visit(Page::Advanced);
+        if (page == Page::Review && task != Task::Boot && task != Task::Verify && task != Task::Quick && file && partition) visit(Page::Advanced);
     }
     bool canRun() const {
         return !busy && task != Task::Verify && page == Page::Review && checked && file && partition;

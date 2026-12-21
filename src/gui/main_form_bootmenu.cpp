@@ -829,7 +829,7 @@ void CMainForm::RunToolCommand(int cmd, POINT pt) {
     } else if (cmd == 12) {
         CheckPendingTaskFlow();
     } else if (cmd == 25) {
-        CheckForUpdatesManual();
+        ShowLocalEditionInfo();
     } else if (cmd == 14) {
         const auto folders = ScanRecoveryArchiveFolders();
         if (folders.empty()) {

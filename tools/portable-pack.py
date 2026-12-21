@@ -177,6 +177,8 @@ def main():
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import version as vmod
         zh = vmod.derive(vmod.read_macros())['filename']
+        if Path(stub).name == "portable_x64_gui.exe":
+            zh=Path(zh).stem+"-x64.exe"
         dst_zh = os.path.join(release_dir, zh)
         try:
             publish(out_abs, dst_zh, ver)

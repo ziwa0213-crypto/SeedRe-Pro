@@ -1,11 +1,5 @@
 #!/usr/bin/env python3
-"""version.py 的单元测试（零依赖）。跑法：python tests/test_version.py
-
-命名规范（2026-11-18 用户改定，docs/37）：
-  1.0 线内部四段 = 主.次.批次.构建号
-  RC 期间显示 1.0 RCN；文件名始终用内部四段（如 芥子还原1.0.1.0.exe）
-  正式显示内部四段（当前 1.0.1.68）；构建号每次出包 +1，RC 号按批次由人指定
-"""
+"""Check the public edition label separately from the machine build ID."""
 import importlib.util
 import sys
 import tempfile
@@ -44,41 +38,27 @@ def macros(major, minor, patch, build, rc=0):
     }
 
 
-# ---- 派生规则 ----
-# 当前交付：1.0.1.0 / 1.0 RC5 / 芥子还原1.0.1.0.exe
-d = v.derive(macros(1, 0, 1, 0, rc=5))
-eq(d["internal"], "1.0.1.0", "RC5 internal")
-eq(d["display"], "1.0 RC5", "RC5 display")
-eq(d["filename"], "芥子还原1.0.1.0.exe", "RC5 filename")
+# Internal build numbers protect the boot protocol. Display labels are independent.
+m=macros(1,0,1,85)
+m.update(SEEDRECOVER_UPSTREAM="1.0.1.81",SEEDRECOVER_REVISION=1)
+d=v.derive(m)
+eq(d['internal'],'1.0.1.85','internal build kept')
+eq(d['display'],'懒人版','label without build number')
+eq(d['filename'],'芥子还原-懒人版.exe','local executable without a version')
+m['SEEDRECOVER_BUILD']=456
+eq(v.derive(m)['display'],'懒人版','independent of internal build')
 
-# 同一 RC 里每出一次包：构建号 +1，显示号不变，文件名唯一
-d = v.derive(macros(1, 0, 1, 1, rc=5))
-eq(d["internal"], "1.0.1.1", "next build internal")
-eq(d["display"], "1.0 RC5", "next build keeps RC5")
-eq(d["filename"], "芥子还原1.0.1.1.exe", "next build filename")
-
-# 正式显示：RC=0 → 内部四段，文件名仍带构建号（现场可追溯）
-d = v.derive(macros(1, 0, 1, 0, rc=0))
-eq(d["internal"], "1.0.1.0", "release internal")
-eq(d["display"], "1.0.1.0", "release display")
-eq(d["filename"], "芥子还原1.0.1.0.exe", "release filename")
-
-# 新批次：PATCH 递增、构建号归零
-d = v.derive(macros(1, 0, 2, 0, rc=0))
-eq(d["internal"], "1.0.2.0", "next batch internal")
-eq(d["display"], "1.0.2.0", "next batch display")
-eq(d["filename"], "芥子还原1.0.2.0.exe", "next batch filename")
-
-# 构建号不改变显示（RC 号只按批次变）
-eq(v.derive(macros(1, 0, 1, 9, rc=5))["display"], "1.0 RC5",
-   "build must not bump RC")
-eq(v.derive(macros(1, 0, 1, 9, rc=0))["display"], "1.0.1.9",
-   "build is part of release display")
+eq(v.derive(dict(m,SEEDRECOVER_RC=5))['display'],v.derive(m)['display'],'no upstream channel in product title')
+for bad_revision in (0,-1):
+    bad=dict(m,SEEDRECOVER_REVISION=bad_revision)
+    check(bool(v.check(bad)), "invalid revision rejected")
+check(bool(v.check(dict(m,SEEDRECOVER_UPSTREAM="1/2/3/4"))),"invalid upstream rejected")
 
 # ---- 一致性校验 ----
 good = macros(1, 0, 1, 0, rc=5)
 good["SEEDRECOVER_VERSION"] = "1.0.1.0"
-good["SEEDRECOVER_DISPLAY"] = "1.0 RC5"
+good.update(SEEDRECOVER_UPSTREAM="1.0.1.81",SEEDRECOVER_REVISION=1)
+good["SEEDRECOVER_DISPLAY"] = v.derive(good)["display"]
 eq(v.check(good), [], "current version passes check")
 
 bad = dict(good)
@@ -104,6 +84,8 @@ with tempfile.TemporaryDirectory() as td:
         "#define SEEDRECOVER_PATCH 1\n"
         "#define SEEDRECOVER_BUILD 0\n"
         "#define SEEDRECOVER_RC 5\n"
+        '#define SEEDRECOVER_UPSTREAM "1.0.1.81"\n'
+        "#define SEEDRECOVER_REVISION 1\n"
         '#define SEEDRECOVER_VERSION "1.0.1.0"\n'
         '#define SEEDRECOVER_DISPLAY "1.0 RC5"\n',
         encoding="utf-8", newline="\n")
@@ -114,7 +96,10 @@ with tempfile.TemporaryDirectory() as td:
     m2 = v.read_macros(p)
     eq(m2["SEEDRECOVER_BUILD"], 1, "write_macros round-trip build")
     eq(m2["SEEDRECOVER_VERSION"], "1.0.1.1", "write_macros syncs internal")
-    eq(m2["SEEDRECOVER_DISPLAY"], "1.0 RC5", "write_macros keeps RC display")
+    eq(m2["SEEDRECOVER_DISPLAY"], good["SEEDRECOVER_DISPLAY"], "write_macros keeps edition display")
+    m2["SEEDRECOVER_REVISION"]=2
+    v.write_macros(m2,p)
+    eq(v.read_macros(p)["SEEDRECOVER_REVISION"],2,"revision roundtrip")
     raw = p.read_bytes()
     check(b"\r\n" not in raw, "version.h must not be written as CRLF")
 

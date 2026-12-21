@@ -173,6 +173,10 @@ int RunDirectRestore(const RestoreRequest& req, const PartitionInfo& target,
     // 1) 目标分区准备（PIT-214）：
     //    默认快速格式化（不传 /V：保留原卷标）；
     //    用户在确认框里**取消勾选**时 → 保留文件系统、只清空内容。
+    if (req.verifiedInstallTarget && !req.verifiedInstallTarget()) {
+        err = Tr("写入前目标硬盘或安装文件发生变化，已停止。");
+        return 4;
+    }
     bool oldPreserved = false;
     if (policy.preserveOld) {
         // 用户第 5 条：搬旧树（破坏性动作）之前再核一次目标身份。
@@ -235,6 +239,10 @@ int RunDirectRestore(const RestoreRequest& req, const PartitionInfo& target,
         }
     }
     // 2) 应用镜像（目录模式）
+    if (req.verifiedInstallTarget && !req.verifiedInstallTarget()) {
+        err = Tr("写入前目标硬盘或安装文件发生变化，已停止。");
+        return 4;
+    }
     int arc = wim.Apply(imagePath, req.index, letter + L":\\",
                         [progress](int pct, const std::string& st) {
                             ProgressUpdate("restore", pct, st);
@@ -359,6 +367,10 @@ int RunDirectRestore(const RestoreRequest& req, const PartitionInfo& target,
     }
     // 3) 只有系统镜像才修引导（看目标里有没有 winload.exe）
     if (req.repairBoot) {
+        if (req.verifiedInstallTarget && !req.verifiedInstallTarget()) {
+            err = Tr("系统文件已写入，但无法确认启动分区。请检查目标硬盘和引导。");
+            return RESTORE_BOOT_UNFIXED;
+        }
         std::wstring winDir = letter + L":\\Windows";
         if (GetFileAttributesW((winDir + L"\\System32\\winload.exe").c_str()) !=
             INVALID_FILE_ATTRIBUTES) {
@@ -385,7 +397,7 @@ int RunDirectRestore(const RestoreRequest& req, const PartitionInfo& target,
                 // 就永远进不了 Windows（这台客户机就是这么卡的）。
                 {
                     std::string clog;
-                    CleanupStaleUefiEntries(clog);
+                    if (!req.verifiedInstallTarget) CleanupStaleUefiEntries(clog);
                     if (!clog.empty())
                         LogInfo("stale uefi entry cleanup: " + clog);
                 }

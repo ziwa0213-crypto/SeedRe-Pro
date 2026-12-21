@@ -22,6 +22,13 @@ def contains(outer, inner):
 
 
 class MainSkinGeometry(unittest.TestCase):
+    def test_edition_has_its_own_line(self):
+        self.assertEqual(NODES["Edition"].get("text"), "懒人版")
+        self.assertEqual(rect("Edition")[0],rect("Product")[0])
+        self.assertLessEqual(rect("Product")[3],rect("Edition")[1])
+        self.assertLess(rect("Edition")[3],rect("HomeBtn")[1])
+        self.assertGreaterEqual(rect("Edition")[3]-rect("Edition")[1],34)
+
     def test_gui_layout_pixels_are_not_virtualized(self):
         manifest = ET.parse(ROOT / 'src' / 'gui' / 'SeedRecoverUI.manifest').getroot()
         legacy = '{http://schemas.microsoft.com/SMI/2005/WindowsSettings}dpiAware'
@@ -39,12 +46,12 @@ class MainSkinGeometry(unittest.TestCase):
         self.assertEqual(len(controls),len({c.get('name') for c in controls}))
         for c in controls:
             self.assertTrue(contains(bounds,rect(c.get('name'))),c.get('name'))
-        for id in ('InstallTask','RestoreTask','BackupTask','HomeBtn','MoreBtn','HelpBtn'):
+        for id in ('InstallTask','RestoreTask','BackupTask','QuickTask','HomeBtn','MoreBtn','HelpBtn'):
             self.assertEqual(NODES[id].tag,'WizardRow')
             self.assertNotEqual(NODES[id].get('visible'),'false')
-        tasks=[rect(id) for id in ('InstallTask','RestoreTask','BackupTask')]
+        tasks=[rect(id) for id in ('InstallTask','RestoreTask','BackupTask','QuickTask')]
         self.assertEqual(len({(l,r,b-t) for l,t,r,b in tasks}),1)
-        self.assertEqual([b[1]-a[3] for a,b in zip(tasks,tasks[1:])],[18,18])
+        self.assertEqual([b[1]-a[3] for a,b in zip(tasks,tasks[1:])],[18,18,18])
         self.assertEqual(len({rect(f'Step{i}')[0] for i in (1,2,3)}),1)
         self.assertGreater(rect('PageTitle')[0],rect('TaskName')[2])
         self.assertEqual(NODES['HomeBtn'].get('shortcut'),'H')
@@ -55,7 +62,10 @@ class MainSkinGeometry(unittest.TestCase):
     def test_controls_have_room_in_every_step(self):
         # Only simultaneously visible controls participate. All coordinates are design pixels.
         pages=[
-            'InstallTask RestoreTask BackupTask',
+            'InstallTask RestoreTask BackupTask QuickTask',
+            'QuickTitle QuickIsoBox QuickPick QuickSecond QuickLine QuickNote QuickRead QuickRescan',
+            'QuickTitle QuickIsoBox QuickPick QuickSecond QuickEditionBox QuickNote NextBtn QuickRescan',
+            'QuickTitle QuickDiskBox QuickSecond QuickLine QuickNote BackBtn QuickRefresh NextBtn',
             'Row1 Row2 Row3 Row4 Row5',
             'Row1 Row2 Row3 Row4 BackBtn SiteLink',
             'FileLabel ImagePath BrowseBtn NoteLabel NoteInput FormatBox FormatLabel BackBtn NextBtn',
@@ -151,7 +161,8 @@ class MainSkinGeometry(unittest.TestCase):
             self.assertNotIn(key,NODES)
         self.assertEqual(SKIN.find('ReferenceFrame').get('inset'),'1,1,1,1')
         self.assertEqual(NODES['Brand'].tag,'WizardIcon')
-        self.assertEqual(NODES['VersionLabel'].tag,'SkinLabel')
+        self.assertNotIn('VersionLabel',NODES)
+        self.assertEqual(NODES['Edition'].get('text'),'懒人版')
 
     def test_partition_is_a_live_combo_and_selection_does_not_overlap_hints(self):
         row=rect('PartitionBox')

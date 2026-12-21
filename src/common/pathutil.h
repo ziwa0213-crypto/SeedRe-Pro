@@ -53,7 +53,7 @@ bool PortableSourceOutsideTarget(const std::wstring& sourcePath,
 // 引导资产根（其下必须有 bootfiles\）。装菜单 / 修引导 / 首启清理读随包救援资产
 // **统一走这里**，不再各自拿 exeDir 拼：
 //   安装版 / UI：AppDir()（exe 所在应用根，bootfiles 就在旁边）；
-//   单文件版：stub 已把包解到 AppDir()（%LOCALAPPDATA%\SeedRecover\app），优先用它；
+//   单文件版：stub 已把包解到 AppDir()（%LOCALAPPDATA%\SeedRecoverEasy\app），优先用它；
 //             万一该目录没有 bootfiles（解包不完整），再退回单文件所在目录
 //             （ZJ_ORIGIN_DIR，支持外置 bootfiles）。
 // 两处都没有时仍返回 AppDir()，由调用方按**具体文件名**报错，不在查找层吞掉原因。

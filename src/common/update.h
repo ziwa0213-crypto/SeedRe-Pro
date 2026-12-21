@@ -67,7 +67,7 @@ bool IsUpdateCheckDue();
 void MarkUpdateChecked();
 
 // Copies SeedRecoverUpdater.exe from the extracted application directory to
-// %LOCALAPPDATA%\SeedRecover\update, writes pending.txt (UTF-16LE key<TAB>value)
+// %LOCALAPPDATA%\SeedRecoverEasy\update, writes pending.txt (UTF-16LE key<TAB>value)
 // and registers a HKCU RunOnce entry. The target path is the original
 // single-file EXE returned by PortableSourcePath().
 bool ScheduleUpdateApply(const std::wstring& target,

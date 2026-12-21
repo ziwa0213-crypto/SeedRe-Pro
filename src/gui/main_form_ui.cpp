@@ -55,6 +55,7 @@ using wizard::Task;
 void CMainForm::ClearReview() {
     m_flow.checked = false;
     m_reviewed.clear();
+    m_quickReview={};
     wizard::check(m_PaintManager,L"Acknowledge",false);
 }
 
@@ -80,6 +81,8 @@ void CMainForm::OpenTask(Task task) {
     m_staged=false;
     m_partial=false;
     m_resultPath.clear();
+    m_quick={};
+    m_quickStopNote.clear();
     m_flow.open(task);
     if (m_defaultPart>=0) {
         wizard::select(m_PaintManager,L"PartitionBox",m_defaultPart);
@@ -122,6 +125,7 @@ void CMainForm::ChangePage(Page page) {
     m_flow.busy=false;
     m_flow.visit(page);
     if (!m_flow.inTask()) {
+        m_quick={};
         // Discard outstanding requests and sensitive, task-specific settings.
         m_backupMode=false;
         m_backupCold=false;
@@ -143,7 +147,8 @@ void CMainForm::ChangePage(Page page) {
 
 void CMainForm::ApplyModeUi() {
     wizard::init(m_PaintManager);
-    if (m_flow.page==Page::File) {
+    if (m_flow.inTask() && m_flow.task==Task::Quick) RebuildQuick();
+    else if (m_flow.page==Page::File) {
         SetImagePathEdit(ActivePath());
         if (!m_backupMode && !m_wimPath.empty() && m_imageOk && !m_wimListLoading &&
             m_lastLoadedWim!=m_wimPath) LoadWimImages(m_wimPath,m_selImageIndex);
@@ -160,6 +165,10 @@ wizard::View CMainForm::WizardView() {
     v.portable=m_portable;
     v.loading=m_wimListLoading;
     v.scanning=m_partsScanning;
+    if (m_flow.inTask() && m_flow.task==Task::Quick) {
+        FillQuickView(v);
+        return v;
+    }
     v.usb=m_showUsb;
     v.empty=m_parts.empty();
     v.silent=IsSilent();
@@ -213,6 +222,18 @@ void CMainForm::SetIdleStatus() {
 
 void CMainForm::SyncWizardState() {
     m_flow.busy=m_busy.load() || m_cancelling.load();
+    if (m_flow.inTask() && m_flow.task==Task::Quick) {
+        m_flow.file=m_pe && m_quick.ready() && m_quick.prepared->owner &&
+            wizard::selection(m_PaintManager,L"QuickIsoBox")==m_quick.iso &&
+            wizard::selection(m_PaintManager,L"QuickEditionBox")==m_quick.edition;
+        m_flow.partition=m_flow.file && !m_partsScanning && m_quick.selected() &&
+            wizard::selection(m_PaintManager,L"QuickDiskBox")==m_quick.disk+1;
+        if (m_flow.checked && (m_flow.busy || m_flow.page!=Page::Review ||
+            !m_flow.partition || !m_quick.unchanged(m_quickReview) ||
+            !wizard::checked(m_PaintManager,L"Acknowledge") ||
+            m_reviewed!=WizardView().details(Task::Quick))) ClearReview();
+        return;
+    }
     const int part=wizard::selection(m_PaintManager,L"PartitionBox");
     const int image=wizard::selection(m_PaintManager,L"ImageIndexBox");
     m_flow.partition=!m_partsScanning && part>=0 && part==m_selPart &&
@@ -283,7 +304,7 @@ void CMainForm::InvalidateImageSelection() {
 }
 
 void CMainForm::SyncImagePathFromUi() {
-    if (m_flow.page != Page::File || m_busy || m_rendering) return;
+    if (m_flow.task==Task::Quick || m_flow.page != Page::File || m_busy || m_rendering) return;
     CControlUI* pEdit = m_PaintManager.FindControl(_T("ImagePath"));
     if (!pEdit)
         return;

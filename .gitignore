@@ -130,3 +130,36 @@ docs/40-四组审查清单（现场工单并行期）.md
 # 不公开：过期文档暂存与归档快照
 docs/archive/
 docs/老旧文档暂存/
+
+# Source-only build outputs
+/build/
+/build-x86/
+/dist/
+/dist-x86/
+/temp/
+/out/
+/outputs/
+/bootfiles/initramfs-zjrestore.cpio.gz
+*.exe
+*.zip
+*.7z
+*.obj
+*.pdb
+*.log
+*.log1
+*.log2
+*.pyc
+*.iso
+*.wim
+*.esd
+*.vhd
+*.vhdx
+*.zje
+.env
+/.vs/
+/.idea/
+/keys/
+restore-task.conf
+restore-task.json
+/desktop.ini
+/.github/workflows/
