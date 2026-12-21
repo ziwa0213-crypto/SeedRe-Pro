@@ -17,9 +17,13 @@ Only the public name changed — the on-machine entities did not: the firmware b
 (renaming it would leave old and duplicate boot entries on already-installed machines), and the executable names
 and data folders still use `SysRecover`. Those are code entities, not the brand.
 
-![Restore mode](docs/img/gui-restore.png)
+![Home](docs/img/gui-home.png)
+
+![Reinstall mode](docs/img/gui-reinstall.png)
 
 ![Backup mode](docs/img/gui-backup.png)
+
+![Restore mode](docs/img/gui-restore.png)
 
 ---
 

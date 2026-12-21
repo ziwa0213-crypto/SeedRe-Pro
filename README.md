@@ -5,9 +5,13 @@
 
 **免安装 · 内置救援环境 · 不用另做 WinPE 启动盘 · 支持 BIOS/MBR 与 UEFI/GPT · 支持 Secure Boot · 可回退到还原前的系统 · 中英双语**
 
-![还原模式](docs/img/gui-restore.png)
+![首页](docs/img/gui-home.png)
+
+![重装模式](docs/img/gui-reinstall.png)
 
 ![备份模式](docs/img/gui-backup.png)
+
+![恢复模式](docs/img/gui-restore.png)
 
 ### 关于名字
 
