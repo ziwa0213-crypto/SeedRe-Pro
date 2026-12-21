@@ -3,8 +3,6 @@
 > 给 Windows 电脑做「系统快照」：一键备份，出问题一键还原。  
 > **中文** | [English](README.en.md)
 
-[![release](https://img.shields.io/github/v/release/zzjj-33/-SeedRe-)](https://github.com/zzjj-33/-SeedRe-/releases/latest)
-
 **免安装 · 内置救援环境 · 不用另做 WinPE 启动盘 · 支持 BIOS/MBR 与 UEFI/GPT · 支持 Secure Boot · 可回退到还原前的系统 · 中英双语**
 
 ![还原模式](docs/img/gui-restore.png)
