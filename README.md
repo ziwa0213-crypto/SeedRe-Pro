@@ -73,8 +73,6 @@ U 盘或 PE；也可以把救援入口装进开机菜单，作为 Windows 进不
 
 - 自有代码以 **MIT** 许可证开源，见 [LICENSE](LICENSE)；第三方组件清单与各许可全文见
   [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
-- 构建与发布：[docs/06-构建发布与许可合规.md](docs/06-构建发布与许可合规.md)；
-  变更记录：[CHANGELOG.md](CHANGELOG.md)。
 
 ---
 
