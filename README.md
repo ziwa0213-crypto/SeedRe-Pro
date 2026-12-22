@@ -37,7 +37,7 @@ U 盘或 PE；也可以把救援入口装进开机菜单，作为 Windows 进不
 | 项目 | 支持情况 |
 |---|---|
 | Windows | Windows 7 SP1 及以后（UCRT 已随包）；Vista / 2003 / XP 不支持 |
-| 架构 | 64 位用 `SeedRecoverUI.exe`，32 位用 `SeedRecoverUI_x86.exe`；救援层固定 x86_64 |
+| 架构 | 发行版中均存在 64 位独立版与 32 位兼容版 |
 | 引导 | BIOS/MBR、UEFI/GPT 都支持；Secure Boot（安全启动）不影响程序运行 |
 | 场景 | 正常 Windows、PE 就地还原；可备份 ESP；可「返回旧系统」 |
 | 镜像格式 | WIM / ESD / 本产品加密镜像 `.zje`；不支持 ReFS、GHOST / SNA / TBI |
