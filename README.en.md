@@ -26,6 +26,16 @@ Windows cannot start.
 
 This repository is a fork of [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-) (SeedRe Pro).
 
+## Why this fork
+
+SeedRe is already feature-complete, but its UI and menus lean toward “everything at once”. This fork (SeedRe Pro) aims for a **simpler, more modern experience**:
+
+- **Same engine**: backup, restore and the rescue chain still come from SeedRe — risk boundaries and safety logic are unchanged.
+- **Only the visible part is redone**: the home page keeps just three entries — Reinstall Windows / Restore a system backup / Back up the system — and each task proceeds step by step.
+- **One thing at a time**: flows are split into “pick image → pick partition → review”, and you must confirm before anything is written.
+- **Advanced options are collapsed by default**: the default path handles most tasks; details are there for those who need them.
+- **Restraint**: no “wipe the whole disk and install” shortcut; every prompt explains the consequence and leaves the decision to you.
+
 ## Support
 
 | Item | Support |
