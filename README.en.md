@@ -29,6 +29,12 @@ This edition is **built locally from source only**: the UI, file names, file pro
 `version` command show no version number, and there is no online update check — rebuild from newer
 source to update. Build instructions: [WIZARD.md](WIZARD.md).
 
+## Why this edition
+
+SeedRe Easy (懒人版) is a simplified edition of SeedRe Pro: same engine and the same clean UI, plus a **Quick install** entry on the home page — in Windows PE it wipes an entire internal drive and installs Windows.
+
+This edition is built locally from source only; it shows no version number and does not check for online updates.
+
 ## Support
 
 | Item | Support |
