@@ -42,5 +42,5 @@ docs(readme): document portable toolchain variables
 ## Licensing
 
 By contributing you agree that your changes are licensed under the project's
-MIT license. Do not copy GPL source code into `src/`; keep third-party
+Apache-2.0 license. Do not copy GPL source code into `src/`; keep third-party
 components separate and documented in `THIRD_PARTY_LICENSES.txt`.

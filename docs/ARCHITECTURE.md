@@ -11,7 +11,7 @@
 - 定位：Windows 系统备份 / 还原 / 引导修复工具。两条还原引擎：
   - **A 引擎（swap）**：Windows 侧把镜像解压到目标卷的 `~new`，重启进 Linux 救援层后仅做目录改名交换。
   - **B 引擎（block）**：重启进 Linux 救援层，用 `mkntfs` + `wimlib-imagex` 直接写分区（异机还原走这条）。
-- 许可：继承原项目 MIT `LICENSE` 与 `THIRD_PARTY_LICENSES.txt`（wimlib、Duilib、shim/GRUB 等），保留原作者署名与版权声明。新增代码同样以 MIT 发布。
+- 许可：本仓库代码以 Apache-2.0 `LICENSE` 发布；原项目（MIT）的版权与许可声明保留在 `NOTICE`；第三方清单见 `THIRD_PARTY_LICENSES.txt`（wimlib、Duilib、shim/GRUB 等），保留原作者署名与版权声明。
 
 ## 2. 构建工具链与验证结果
 
@@ -47,7 +47,7 @@
 ```
 9SinoRecover/
 ├── Makefile                  构建入口（x64 / x86 / package / check / smoke-cli）
-├── LICENSE                   MIT（原项目）
+├── LICENSE                   Apache-2.0（上游 MIT 声明见 NOTICE）
 ├── THIRD_PARTY_LICENSES.txt  第三方许可清单（wimlib、Duilib、shim/GRUB…）
 ├── CHANGELOG.md              阶段 5 交付
 ├── src/

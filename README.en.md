@@ -53,5 +53,6 @@ logs” generates a support bundle).
 
 ## License
 
-- Our own code is open source under the **MIT** license — see [LICENSE](LICENSE).
+- Our own code is open source under the **Apache-2.0** license — see [LICENSE](LICENSE).
+- The copyright and license notice of the upstream project (SeedRe, MIT) is kept in [NOTICE](NOTICE).
 - The third-party component list and full license texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

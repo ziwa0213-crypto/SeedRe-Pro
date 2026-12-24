@@ -47,5 +47,6 @@
 
 ## 许可证
 
-- 本项目自有代码以 **MIT** 许可证开源，详见 [LICENSE](LICENSE)。
+- 本项目自有代码以 **Apache-2.0** 许可证开源，详见 [LICENSE](LICENSE)。
+- 原项目（SeedRe，MIT）的版权与许可声明保留在 [NOTICE](NOTICE)。
 - 第三方组件清单及各许可全文见 [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt)。
