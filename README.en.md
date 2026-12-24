@@ -1,9 +1,12 @@
-# SeedRe (芥子归元)
+# SeedRe Pro (芥子归元)
 
-> Give your Windows PC a “system snapshot”: one-click backup, one-click restore when something goes wrong.  
-> [中文](README.md) | **English**
+[中文](README.md) | **English**
 
-**Portable · built-in rescue environment · no separate WinPE drive needed · BIOS/MBR and UEFI/GPT · Secure Boot supported · roll back to the pre-restore system · Chinese/English UI**
+A modified fork of [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-), a portable Windows system backup and restore tool.
+
+It packs the running system drive into a WIM / ESD image (or its own encrypted `.zje` format). When Windows crashes, gets infected, or an update fails, pick the image and the target partition and restore it — and you can roll back to the pre-restore system. A small Linux rescue environment is built in: when a restore needs a reboot, it enters automatically and finishes the job, so you don't need a separate USB drive or WinPE. You can also add `SeedRecover` to the boot menu as a fallback for when Windows won't start at all.
+
+## Screenshots
 
 ![Home](docs/img/gui-home.png)
 
@@ -13,53 +16,42 @@
 
 ![Restore mode](docs/img/gui-restore.png)
 
-## Overview
+## What changed (why this fork)
 
-SeedRe (芥子归元) is a **portable Windows system backup / restore tool**: it packs the running
-system drive into a WIM / ESD image. When Windows is broken, infected, or an upgrade fails,
-pick the image and the target partition and restore it to the backed-up state with one click.
+The original SeedRe is already feature-complete, but its UI exposes too many entries at once. This fork leaves the backup, restore and rescue logic untouched, and only redoes the UI and interaction flow:
 
-The program ships with a small Linux rescue environment; when a restore needs a reboot, it
-enters automatically and completes the replacement — no separate USB drive or PE needed. You
-can also install the rescue entry into the boot menu (`SeedRecover`) as a fallback for when
-Windows cannot start.
+- The home page keeps just three common entries: **Reinstall Windows**, **Restore a system backup**, and **Back up the system**.
+- Operations are split into wizard steps (pick image → pick partition → review), and writing to disk always goes through a confirmation page so you don't pick the wrong drive by mistake.
+- Less-used advanced options are collapsed by default; the default path finishes most tasks, and you expand them when you need to fine-tune.
+- It deliberately skips "wipe the whole disk and install" one-click shortcuts that are easy but risky; every prompt about overwriting and writing spells out the consequences instead of deciding for you.
 
-This repository is a fork of [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-) (SeedRe Pro).
+## System and format support
 
-## Why this fork
-
-SeedRe is already feature-complete, but its UI and menus lean toward “everything at once”. This fork (SeedRe Pro) aims for a **simpler, more modern experience**:
-
-- **Same engine**: backup, restore and the rescue chain still come from SeedRe — risk boundaries and safety logic are unchanged.
-- **Only the visible part is redone**: the home page keeps just three entries — Reinstall Windows / Restore a system backup / Back up the system — and each task proceeds step by step.
-- **One thing at a time**: flows are split into “pick image → pick partition → review”, and you must confirm before anything is written.
-- **Advanced options are collapsed by default**: the default path handles most tasks; details are there for those who need them.
-- **Restraint**: no “wipe the whole disk and install” shortcut; every prompt explains the consequence and leaves the decision to you.
-
-## Support
-
-| Item | Support |
+| Item | Notes |
 |---|---|
-| Windows | Windows 7 SP1 and later (UCRT included); Vista / 2003 / XP not supported |
-| Architecture | Both a 64-bit build (`-x64.exe`, `SeedRecoverUI.exe`) and a 32-bit build (`SeedRecoverUI_x86.exe`) are released; the rescue environment is x86_64 only |
-| Boot | BIOS/MBR and UEFI/GPT both supported; Secure Boot (on or off) does not affect the program |
-| Image formats | WIM / ESD / this product's encrypted image `.zje`; ReFS, GHOST / SNA / TBI not supported |
+| Windows | Windows 7 SP1 and later (UCRT bundled); Vista / 2003 / XP not supported |
+| Architecture | 64-bit (`-x64.exe`, `SeedRecoverUI.exe`) and 32-bit (`SeedRecoverUI_x86.exe`) builds; the built-in rescue environment is x86_64 only |
+| Boot | BIOS/MBR and UEFI/GPT both supported; works with Secure Boot on or off |
+| Image formats | WIM, ESD and the `.zje` encrypted image; no ReFS, no GHOST / SNA / TBI |
+| Other | Chinese/English UI, roll back to the pre-restore system |
 
-> Keep images on a local partition the machine can access (e.g. an NTFS data drive); do not store
-> images larger than 4 GB on FAT32. Do not place the program folder on the C: drive to be restored,
-> and make a working system image before operating.
+**Before you start:**
+- Keep the image on a local partition the machine can access directly (e.g. an NTFS data drive); do not put images larger than 4 GB on FAT32.
+- Do not put the program folder on the C: drive you are about to overwrite or restore.
+- Make a working system image before you touch anything.
 
-## Reporting issues in this fork
+## Reporting issues
 
-Please include: what you did, whether the target machine is BIOS or UEFI, the exact message
-(a photo is fine), and the `logs\` logs (in the UI: “More features >>” → “Pack logs” generates
-a support bundle).
+For problems in this fork, open an [Issue](https://github.com/ziwa0213-crypto/SeedRe-Pro/issues) first, or email `ziwa0213@gmail.com`.
 
-- Please report in [Issues](https://github.com/ziwa0213-crypto/SeedRe-Pro/issues) first
-- Email: `ziwa0213@gmail.com`
+Please include:
+1. What you did and at which step it failed
+2. Whether the target machine boots via BIOS or UEFI
+3. The exact message or error text (a photo of the screen is fine)
+4. The logs under `logs\` (in the UI, “More features >>” → “Pack logs” packages them for you)
 
 ## License
 
-- Our own code is open source under the **Apache-2.0** license — see [LICENSE](LICENSE).
-- The copyright and license notice of the upstream project (SeedRe, MIT) is kept in [NOTICE](NOTICE).
+- The fork's own code is open source under **Apache-2.0**, see [LICENSE](LICENSE).
+- The copyright and license notice of the upstream project SeedRe (MIT) is kept in [NOTICE](NOTICE).
 - The third-party component list and full license texts are in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).
