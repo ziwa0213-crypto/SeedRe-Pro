@@ -33,15 +33,16 @@ class NavigationTests(unittest.TestCase):
         self.index = "".join("| [%s](%s) | 当前资料 | explanation |\n" % (p.name, p.name)
                              for p in sorted((self.root / "docs").glob("*.md")))
         self.write("docs/README.md", self.index)
-        self.saved = (gate.ROOT, gate.VERSION_H, gate.TASK_CPP, gate.RESCUE, gate.DOCS_CONTRACT)
+        self.saved = (gate.ROOT, gate.VERSION_H, gate.TASK_CPP, gate.RESCUE, gate.DOCS_CONTRACT, gate.ARCHIVE)
         gate.ROOT = self.root
         gate.VERSION_H = self.root / "src/common/version.h"
         gate.TASK_CPP = self.root / "src/boot/task.cpp"
         gate.RESCUE = [self.root / "bootfiles/zjrestore-lite.sh", self.root / "bootfiles/alpine/init"]
         gate.DOCS_CONTRACT = [self.root / "AGENTS.md", self.root / "docs/04-跨层契约.md", self.root / "docs/25-PIT坑位册.md"]
+        gate.ARCHIVE = self.root   # 夹具里没有 archive/，等价于旧布局（文档在根）
 
     def tearDown(self):
-        gate.ROOT, gate.VERSION_H, gate.TASK_CPP, gate.RESCUE, gate.DOCS_CONTRACT = self.saved
+        gate.ROOT, gate.VERSION_H, gate.TASK_CPP, gate.RESCUE, gate.DOCS_CONTRACT, gate.ARCHIVE = self.saved
         gate.fails.clear()
         self.tmp.cleanup()
 
@@ -59,8 +60,10 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(self.run_gate(), 0)
 
     def test_missing_root_link_is_rejected(self):
-        with (self.root / "AGENTS.md").open("a", encoding="utf-8") as f:
-            f.write("[lost](docs/lost.md)\n")
+        # AGENTS.md 已归档到 archive/upstream-dev/、不再做链接检查；
+        # 这里改为验证 docs 索引里「当前」类条目的失联链接仍会被拒。
+        with (self.root / "docs/README.md").open("a", encoding="utf-8") as f:
+            f.write("| [lost.md](lost.md) | 当前资料 | lost |\n")
         self.assertEqual(self.run_gate(), 1)
 
     def test_unlisted_document_is_rejected(self):
@@ -85,7 +88,7 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(self.run_gate(), 0)
 
     def test_existing_document_outside_workspace_is_rejected(self):
-        target = Path(os.path.relpath(ROOT / "AGENTS.md", self.root / "docs")).as_posix()
+        target = Path(os.path.relpath(ROOT / "src/common/version.h", self.root / "docs")).as_posix()
         self.assertTrue((self.root / "docs" / target).is_file())
         self.write("docs/guide.md", "[outside](%s)\n" % target)
         self.assertEqual(self.run_gate(), 1)

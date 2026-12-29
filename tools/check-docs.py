@@ -18,12 +18,16 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+# 2026-12-29：上游开发管理类文档已归档到 archive/upstream-dev/，门禁改读归档路径
+ARCHIVE = ROOT / "archive" / "upstream-dev"
+if not ARCHIVE.is_dir():          # 测试夹具里没有 archive/，回退到根目录
+    ARCHIVE = ROOT
 VERSION_H = ROOT / "src" / "common" / "version.h"
 TASK_CPP = ROOT / "src" / "boot" / "task.cpp"
 RESCUE = [ROOT / "bootfiles" / "zjrestore-lite.sh",
           ROOT / "bootfiles" / "alpine" / "init"]
-DOCS_CONTRACT = [ROOT / "AGENTS.md", ROOT / "docs" / "04-跨层契约.md",
-                  ROOT / "docs" / "25-PIT坑位册.md"]
+DOCS_CONTRACT = [ARCHIVE / "AGENTS.md", ROOT / "docs" / "04-跨层契约.md",
+                  ARCHIVE / "docs" / "25-PIT坑位册.md"]
 
 fails = []
 # dist/version.json 是**构建产物**（`make package` 才刷新）；`make check` 可能跑在打包之前，
@@ -52,8 +56,8 @@ def check_navigation():
     """Check the maintained index, not archived evidence or actual bootability."""
     errors = []
     index = ROOT / "docs" / "README.md"
-    agents = ROOT / "AGENTS.md"
-    mapping = ROOT / "docs" / "44-铁律与门禁覆盖.md"
+    agents = ARCHIVE / "AGENTS.md"
+    mapping = ARCHIVE / "docs" / "44-铁律与门禁覆盖.md"
     assets = ROOT / "docs" / "45-外部资产复核记录.md"
     for path in (index, agents, mapping, assets):
         if not path.is_file():
@@ -67,7 +71,8 @@ def check_navigation():
     link = re.compile(r"\[[^\]\n]+\]\(([^)\n]+)\)")
     row = re.compile(r"^\| \[([^\]]+)\]\(([^)]+)\) \| ([^|]+) \| ([^|]+)\|$", re.M)
     entries = {}
-    maintained = [agents, index, mapping, assets]
+    # 归档文档里的相对链接会失效，这里只查仍在用的 index/assets；agents/mapping 只读文本做映射校验
+    maintained = [index, assets]
     categories = {"当前资料", "当前入口", "当前规范", "当前实施", "当前验收",
                   "历史背景", "历史证据", "历史调研", "历史封存", "历史方案", "历史依据",
                   "历史基线", "设计参考", "重定向"}
@@ -112,7 +117,7 @@ def check_navigation():
             errors.append("门禁映射PIT锚点不对应: PIT-%s -> %s" % (number, target))
     if not mapped or len(mapped) != len(set(mapped)):
         errors.append("docs/44 活跃PIT表为空或重复")
-    pit_text = read(ROOT / "docs" / "25-PIT坑位册.md")
+    pit_text = read(ARCHIVE / "docs" / "25-PIT坑位册.md")
     for number in set(mapped):
         if not re.search(r"^### PIT-%s\b" % number, pit_text, re.M):
             errors.append("活跃PIT正文失联: PIT-%s" % number)
