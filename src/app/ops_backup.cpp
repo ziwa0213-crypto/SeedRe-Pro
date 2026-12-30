@@ -44,6 +44,7 @@
 #include "safety.h"
 #include "selfdiag.h"
 #include "imgsrc.h"
+#include "request_precheck.h"
 
 #include "ops_internal.h"
 
@@ -259,6 +260,9 @@ int RunBackup(const BackupRequest& reqIn, ProgressFn progress,
     // 统一成 `C:/` 后，`C:` / `C:\` / `C:/` 三条写法等价（GUI 本来就传 `X:/`）。
     const std::wstring source = NormalizeVolumeRoot(req.source);
     const bool volumeRoot = IsVolumeRoot(source);
+    // 2026-12-24 学生反馈修订：用户有权备份任何自己选择的分区（含空白/纯数据
+    // 分区）。备份侧不再按 Windows 系统文件门槛拒绝源；空分区产生的是合法的
+    // 空分区镜像，还原侧按数据分区方式就地格式化并写入（不会要求 winload）。
     // 目标目录不存在也要建出来：`D:\backup\x.esd` 里 D:\backup 没建时，
     // wimlib 建不出输出文件，同样只报 rc=47（2026-09-28 实测 3 秒即失败）。
     {

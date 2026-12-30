@@ -92,6 +92,22 @@ bool PathOnDrive(const std::wstring& path, wchar_t letter);
 // 路径是否落在**正在运行的系统盘**（GetWindowsDirectoryW 所在盘）。
 bool PathOnSystemDrive(const std::wstring& path);
 
+// Local image staging keeps a fixed safety margin beyond the source file.
+constexpr unsigned long long kImageCopySafetyMarginBytes = 512ull << 20;
+
+// Pure check for local image staging: source size plus the safety margin must
+// fit on the destination drive. Overflow is always refused.
+bool ImageCopySpaceSufficient(unsigned long long imageBytes,
+                              unsigned long long availableBytes);
+// Read-only preflight shared by the GUI confirmation and copy worker. Checks
+// both the source size and destination free space (including the safety
+// margin) without creating directories or copying data. The optional output
+// values let the GUI show the same facts before asking for confirmation.
+bool CheckImageCopyLocalSpace(const std::wstring& src, const std::wstring& destDir,
+                              unsigned long long* fileBytes,
+                              unsigned long long* availableBytes,
+                              std::string& error);
+
 // 检测（只读探测，不写盘）：是否需要搬迁、有没有可搬的目的地。
 RelocatePlan CheckRelocate();
 
@@ -105,46 +121,25 @@ bool DoRelocate(const RelocatePlan& plan, bool wait, int* exitCode,
 // 整包大小（递归，跳过 logs\）—— 用于目标盘剩余空间检查。
 unsigned long long AppTreeSize();
 
-// 日志/数据根 —— 用户 2026-10-17 规格（四条规则，逐条尝试，前者可用即止）：
-//   ① 已安装的程序目录 `<系统盘>\Program Files\SeedRecover`（可写就用它；
-//      与「克隆后首启把救援层日志搬回程序目录」是同一个位置）；
-//   ② 程序所在文件夹（U盘/绿色目录；PE 的 X:\ 是 RAM 盘 → 跳过，见下）；
-//   ③ 只读介质（光盘/写保护）→ 除系统盘外**第一个可写固定分区**的 `\SeedRecover`
-//      （优先不含 Windows 的盘；该目录设**隐藏**属性）；
-//   ④ 一个都没有 → 退回程序目录并置 LogHomeDegraded()（GUI/CLI 提示日志保不住）。
-// PE 例外：PE 下 `GetWindowsDirectoryW()` 在 RAM（X:\Windows），而"已安装的程序
-// 目录"可能是**离线系统盘**（还原目标）→ 规则 ① 与"X:\ 上的规则 ②"都跳过，
-// 日志一律落数据盘（PIT-105/107 的 PE 行为不变）。
-// 返回的目录已尽力建好；调用方只需再建 `\logs`。
+// 日志根固定为 ProductRootDir()，返回的目录下只使用 logs 子目录；不再按
+// Program Files、ProgramData、用户目录或盘根目录创建第二份日志家。
 std::wstring LogBaseDir();
 
-// 纯逻辑（单测）：是否该用「已安装的程序目录」当日志根（规则 ①）。
-// installDir = `<ProgramFiles>\SeedRecover`，winDir = GetWindowsDirectoryW()。
-// PE 里 winDir 在 RAM 而 Program Files 可能是离线系统盘 → 一律不用。
-bool UseInstallDirLogHome(const std::wstring& installDir,
-                          const std::wstring& winDir, bool isPe);
-
-// 规则 ④：程序目录与所有固定分区都不可写（日志无处可放）。
+// 单一产品日志目录不可写时为 true。
 bool LogHomeDegraded();
 
-// 临时目录兜底（2026-10-30）：刚还原完/克隆后的新系统里
-// `%TEMP%`（`C:\Users\<用户>\AppData\Local\Temp`）可能**整个目录都不存在**，
-// 而 GetTempPathW 只是回显环境变量（不建目录）→ 单层 CreateDirectoryW 失败 →
-// wimlib / dism 相关动作报 "Can't open or create directory ... status=c000003a"
-// （现场表现：异机还原误报「镜像内缺少 ntoskrnl.exe」，rc=48）。
-// 本函数：递归建好 TEMP；建不出来就把 TEMP/TMP 改指 `<Windows>\Temp`。
-// GUI/CLI 启动时各调一次（幂等）。
+// 本函数创建 `<产品根>\Runtime\Temp` 并把 TEMP/TMP 固定到那里；不把
+// 可写测试或运行临时文件散落到用户目录/系统临时目录。GUI/CLI 各调一次。
 void EnsureTempDir();
 
 // 克隆后**首启**搬迁（用户 2026-10-17 规格）：把数据盘上的旧日志位置搬回日志根
 // （「先搬日志，再询问是否删除旧系统」）。
 //   源 = 各固定盘（不含系统盘）的 `<盘>:\SeedRecover\logs`（PIT-059 软件目录回退）
 //        与 `<盘>:\SeedRecover-logs`（PIT-137 黑匣子兜底窝，文件直接摊在根下）；
-//   目的 = LogBaseDir() + `\logs`，**仅当规则 ① 命中**（否则日志根就在数据盘上，
-//        搬了等于自搬自）；
+//   目的 = LogBaseDir() + `\logs`；
 //   不覆盖同名文件（改名追加 ` (N)`）；跨卷/被占用走复制 + 登记「下次启动删除」；
 //   搬空的源目录删掉，没搬空的（还有 bootfix 等）与兜底窝设**隐藏**。
-// 返回一行摘要（调用方写日志，便于现场取证）；规则 ① 不命中时返回空串。
+// 返回一行摘要（调用方写日志，便于现场取证）；没有旧日志时返回空串。
 std::string MigrateLogsToLogHome();
 
 }  // namespace seedrecover

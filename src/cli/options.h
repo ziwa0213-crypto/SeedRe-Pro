@@ -62,6 +62,9 @@ inline CommandOptions OptionsFor(const std::string& cmd) {
         o.values = {"--last"};
     } else if (cmd == "cleanup-old-job") {
         o.values = {"--job"};
+    } else if (cmd == "plugin") {
+        o.flags = {"--json", "--yes", "-y"};
+        o.values = {"--params"};
     } else if (cmd != "version" && cmd != "check-staged") {
         o.known = false;
     }
@@ -135,7 +138,9 @@ inline ArgumentCheck CheckArguments(const std::vector<std::string>& args) {
                  (Contains(spec.values, args[i + 1]) || Contains(spec.flags, args[i + 1]))))
                 return {ArgumentIssue::MissingValue, i};
             ++i;
-        } else if (!Contains(spec.flags, args[i])) {
+        } else if (!Contains(spec.flags, args[i]) &&
+                   !(args[0] == "plugin" && !args[i].empty() &&
+                     args[i][0] != '-')) {
             return {ArgumentIssue::UnknownOption, i};
         }
     }

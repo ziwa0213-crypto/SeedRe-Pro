@@ -8,7 +8,7 @@ std::wstring PendingTaskMarkerPath(const std::wstring& baseDir) {
     if (baseDir.empty()) return std::wstring();
     std::wstring p = baseDir;
     if (p.back() != L'\\') p += L'\\';
-    p += L"SeedRecover\\last-task-unfinished.txt";
+    p += L"State\\last-task-unfinished.txt";
     return p;
 }
 

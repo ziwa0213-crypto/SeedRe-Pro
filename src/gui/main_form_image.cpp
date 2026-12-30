@@ -149,10 +149,12 @@ void CMainForm::OpenInitDiskWizard() {
         },
         [this, empties, disks](int rc) {
             if (m_cancel) {
+                m_initDiskPreferred = -1;
                 SetStatus(Tr(L"已取消检测空盘"));
                 return;
             }
             if (rc != 0) {
+                m_initDiskPreferred = -1;
                 SetStatus(Tr(L"检测空盘失败，请重试"));
                 return;
             }
@@ -164,6 +166,7 @@ void CMainForm::ContinueInitDiskWizard(
     std::vector<seedrecover::EmptyDiskInfo> empties,
     std::vector<seedrecover::DiskInfo> disks) {
     if (empties.empty()) {
+        m_initDiskPreferred = -1;
         std::wstring msg =
             disks.empty()
                 ? Tr(L"未检测到内置硬盘（磁盘可能未联机）。\n"
@@ -173,6 +176,24 @@ void CMainForm::ContinueInitDiskWizard(
         MessageBoxW(m_hWnd, msg.c_str(), Tr(L"创建分区"),
                     MB_OK | MB_ICONINFORMATION);
         return;
+    }
+    // 2026-12-12：整盘清空流程只允许刚清空的那块盘进入向导；多空盘时也不弹
+    // 选择器，避免把“清空 A 后向导却建到 B”当成正常结果。
+    if (m_initDiskPreferred >= 0) {
+        const int want = m_initDiskPreferred;
+        m_initDiskPreferred = -1;
+        auto it = std::find_if(empties.begin(), empties.end(),
+                               [want](const seedrecover::EmptyDiskInfo& e) {
+                                   return static_cast<int>(e.index) == want;
+                               });
+        if (it == empties.end()) {
+            MessageBoxW(m_hWnd,
+                        Tr(L"清空后没有重新识别到目标空盘，未创建分区。\n"
+                           L"请刷新磁盘列表后重试；磁盘内容仍为空。"),
+                        Tr(L"创建分区"), MB_OK | MB_ICONWARNING);
+            return;
+        }
+        empties = std::vector<seedrecover::EmptyDiskInfo>{*it};
     }
     // 多块空盘（2026-12-01 用户反馈）：以前只弹“请只保留一块后重试”，用户
     // 既不知道哪块可选，也没有继续入口。现在列出空盘让用户选一块，再走同一
@@ -282,6 +303,140 @@ void CMainForm::ContinueInitDiskWizard(
     });
 }
 
+// 2026-12-12：清空整盘时保护“本程序所在磁盘”。AppDir 在单文件缓存里时通常是
+// 系统盘（Windows）或 X:（PE），VolumeDiskIndex 取不到就返回 -1，不额外拒绝。
+static int ProgramDiskIndexForWipe() {
+    const std::wstring app = seedrecover::AppDir();
+    if (app.size() < 2 || app[1] != L':') return -1;
+    return seedrecover::VolumeDiskIndex(static_cast<wchar_t>(towupper(app[0])));
+}
+
+void CMainForm::StartWipeWholeDiskFlow() {
+    if (m_busy) return;
+    const bool pe = seedrecover::IsWinPE();
+    const int programDisk = ProgramDiskIndexForWipe();
+    auto disks = std::make_shared<std::vector<seedrecover::DiskInfo>>();
+    RunTask(
+        Tr(L"正在枚举磁盘…"), /*indeterminate=*/true,
+        [disks](const TaskProgressFn&) -> int {
+            *disks = seedrecover::EnumerateDisks(false);
+            return 0;
+        },
+        [this, disks, pe, programDisk](int rc) {
+            if (m_cancel) return;
+            if (rc != 0) {
+                MessageBoxW(m_hWnd, Tr(L"枚举磁盘失败，请重试。"),
+                            Tr(L"清空整个硬盘并重新分区"),
+                            MB_OK | MB_ICONWARNING);
+                return;
+            }
+            std::vector<seedrecover::DiskInfo> candidates;
+            for (const auto& d : *disks) {
+                std::wstring why;
+                if (seedrecover::CanWipeWholeDisk(d, pe, programDisk, why)) {
+                    candidates.push_back(d);
+                } else {
+                    LogInfo("wipe-disk: skip disk " + std::to_string(d.index) +
+                            " / " + W2U(why));
+                }
+            }
+            if (candidates.empty()) {
+                MessageBoxW(m_hWnd,
+                            Tr(L"没有可清空的固定磁盘。\n"
+                               L"USB/移动盘和 Windows 正在使用的系统盘不会出现在这里。"),
+                            Tr(L"清空整个硬盘并重新分区"),
+                            MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+
+            seedrecover::DiskInfo target = candidates[0];
+            if (candidates.size() > 1) {
+                HMENU menu = CreatePopupMenu();
+                if (!menu) return;
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    const auto& d = candidates[i];
+                    wchar_t row[256] = {};
+                    swprintf(row, 256, L"%u  %ls  %.1f GB",
+                             static_cast<unsigned>(d.index), d.model.c_str(),
+                             d.sizeBytes / 1073741824.0);
+                    AppendMenuW(menu, MF_STRING, static_cast<UINT>(i + 1), row);
+                }
+                POINT pt{};
+                GetCursorPos(&pt);
+                const int pick = TrackPopupMenu(
+                    menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, m_hWnd,
+                    nullptr);
+                DestroyMenu(menu);
+                if (pick <= 0 || static_cast<size_t>(pick) > candidates.size())
+                    return;
+                target = candidates[static_cast<size_t>(pick - 1)];
+            }
+
+            wchar_t msg[1024] = {};
+            const std::wstring model =
+                target.model.empty() ? Tr(L"本地磁盘") : target.model;
+            const std::wstring serial =
+                target.serial.empty() ? Tr(L"（无硬件序列号）") : target.serial;
+            swprintf(msg, 1024,
+                     Tr(L"将清空整块磁盘：\n"
+                        L"磁盘 %u：%ls\n"
+                        L"序列号：%ls\n"
+                        L"容量：%.1f GB\n"
+                        L"现有分区：%u 个\n\n"
+                        L"磁盘上的 Windows、文件、恢复分区和引导数据\n"
+                        L"都会永久丢失。\n"
+                        L"此操作不能撤销。仍要继续吗？"),
+                     static_cast<unsigned>(target.index), model.c_str(),
+                     serial.c_str(), target.sizeBytes / 1073741824.0,
+                     static_cast<unsigned>(target.parts.size()));
+            if (CConfirmDlg::Ask2(m_hWnd, Tr(L"清空整个硬盘并重新分区"), msg,
+                                  Tr(L"取消"), Tr(L"继续"),
+                                  /*defaultIsRight=*/false) != 1)
+                return;
+
+            wchar_t msg2[512] = {};
+            swprintf(msg2, 512,
+                     Tr(L"请再次确认：\n"
+                        L"磁盘 %u：%ls\n"
+                        L"序列号：%ls\n\n"
+                        L"清空后无法恢复任何数据。确认清空这块磁盘吗？"),
+                     static_cast<unsigned>(target.index), model.c_str(),
+                     serial.c_str());
+            if (CConfirmDlg::Ask2(m_hWnd, Tr(L"再次确认清空磁盘"), msg2,
+                                  Tr(L"取消"), Tr(L"确认清空磁盘"),
+                                  /*defaultIsRight=*/false) != 1)
+                return;
+
+            auto log = std::make_shared<std::string>();
+            auto err = std::make_shared<std::wstring>();
+            const seedrecover::DiskInfo frozen = target;
+            RunTask(
+                Tr(L"正在清空磁盘…"), /*indeterminate=*/true,
+                [frozen, pe, programDisk, log, err](const TaskProgressFn&) -> int {
+                    return seedrecover::WipeWholeDisk(frozen, pe, programDisk,
+                                                      *log, *err);
+                },
+                [this, log, err, frozen](int rc) {
+                    LogInfo("GUI wipe-disk rc=" + std::to_string(rc) + "\n" + *log);
+                    if (rc != 0) {
+                        std::wstring text = err->empty()
+                            ? Tr(L"清空磁盘失败，请打开日志查看详情。")
+                            : *err;
+                        MessageBoxW(m_hWnd, text.c_str(),
+                                    Tr(L"清空整个硬盘并重新分区"),
+                                    MB_OK | MB_ICONWARNING);
+                        return;
+                    }
+                    MessageBoxW(m_hWnd,
+                                Tr(L"磁盘已清空。接下来打开「为新硬盘创建分区」。"),
+                                Tr(L"清空整个硬盘并重新分区"),
+                                MB_OK | MB_ICONINFORMATION);
+                    m_initDiskPreferred = static_cast<int>(frozen.index);
+                    OpenInitDiskWizard();
+                });
+        });
+}
+
 void CMainForm::StartRepairBoot(bool confirm) {
     if (m_busy) return;
     if (confirm) {
@@ -329,7 +484,9 @@ void CMainForm::StartRepairBoot(bool confirm) {
     m_busy = true;
     m_fixBlocked = false;
     UpdateMainAction();
-    SetStatus(Tr(L"正在修复引导..."));
+    m_start = std::chrono::steady_clock::now();
+    m_lastStage = Tr(L"正在修复引导...");
+    SetStatus(m_lastStage);
     SetProgress(0);
     ShowPostProgress(true);
     SetTimer(m_hWnd, 1, 1000, nullptr);

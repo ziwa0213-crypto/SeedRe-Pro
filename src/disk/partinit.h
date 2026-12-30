@@ -107,4 +107,17 @@ int ApplyPartInitPlan(const PartInitPlan& p, std::wstring& err,
                       std::string& log,
                       const PartInitProgressFn& progress = nullptr);
 
+// 2026-12-12 用户定稿：「清空整个硬盘重新分区」先清空，再进入上面的新盘向导。
+// 纯逻辑：磁盘是否允许整盘清空（不读盘）。pe=true 时允许清空原系统盘；
+// Windows 会话拒绝当前系统盘和程序所在磁盘。why 给用户看。
+bool CanWipeWholeDisk(const DiskInfo& disk, bool pe, int programDisk,
+                      std::wstring& why);
+// 纯逻辑：diskpart 清空脚本（select disk + clean + exit）。
+std::string BuildDiskCleanScript(uint32_t diskIndex);
+// 执行整盘清空：先按编号/型号/序列号/容量复核，拒绝系统盘/可移动盘，
+// 再运行 diskpart clean，最后要求重新枚举确认该盘已无分区。
+// 返回 0 成功；2 目标消失/身份变化；3 策略拒绝；1 diskpart 失败；4 清空后校验失败。
+int WipeWholeDisk(const DiskInfo& expected, bool pe, int programDisk,
+                  std::string& log, std::wstring& err);
+
 }  // namespace seedrecover

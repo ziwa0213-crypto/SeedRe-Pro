@@ -62,12 +62,17 @@ bool DownloadUpdate(const UpdateAsset& asset, const std::wstring& version,
 bool VerifyFileSha256(const std::wstring& path, const std::string& expected,
                       std::wstring& error);
 
+// Computes a file's lowercase SHA-256 with Windows CNG. This is a neutral
+// file-integrity primitive shared by update and plugin boot carriers.
+bool ComputeFileSha256Hex(const std::wstring& path, std::string& hex,
+                          std::wstring& error);
+
 // Automatic check is limited to once per 24 hours. Manual checks bypass this.
 bool IsUpdateCheckDue();
 void MarkUpdateChecked();
 
 // Copies SeedRecoverUpdater.exe from the extracted application directory to
-// %LOCALAPPDATA%\SeedRecover\update, writes pending.txt (UTF-16LE key<TAB>value)
+// <product-root>\Runtime\Update, writes pending.txt (UTF-16LE key<TAB>value)
 // and registers a HKCU RunOnce entry. The target path is the original
 // single-file EXE returned by PortableSourcePath().
 bool ScheduleUpdateApply(const std::wstring& target,

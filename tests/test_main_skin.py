@@ -56,7 +56,7 @@ class MainSkinGeometry(unittest.TestCase):
         # Only simultaneously visible controls participate. All coordinates are design pixels.
         pages=[
             'InstallTask RestoreTask BackupTask',
-            'Row1 Row2 Row3 Row4 Row5',
+            'Row1 Row2 Row3 Row4 Row5 BackBtn',
             'Row1 Row2 Row3 Row4 BackBtn SiteLink',
             'FileLabel ImagePath BrowseBtn NoteLabel NoteInput FormatBox FormatLabel BackBtn NextBtn',
             'FileLabel ImagePath BrowseBtn NoteLabel ImageIndexBox SearchBtn IsoBtn VerifyBtn NextBtn',

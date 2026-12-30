@@ -1249,7 +1249,19 @@ void CMainForm::OnTaskComplete(int rc) {
             SetStatus(Tr(L"备份完成，用时 ") + ElapsedText() + Tr(L"。"));
             ShowResult(false,false,backupOutput);
             if (!IsSilent())
-                ShowBackupCompleted(Tr(L"系统备份已完成。\n用时 ") + ElapsedText() + tp, backupOutput);
+                ShowBackupCompleted(Tr(L"备份已完成。\n用时 ") + ElapsedText() + tp, backupOutput);
+        }
+    } else if (m_restoreDataImage) {
+        // 空分区/数据分区镜像就地还原完成：不重启、不提示"进入新系统"。
+        SetStatus(Tr(L"分区还原完成，用时 ") + ElapsedText() + Tr(L"。"));
+        ShowResult();
+        if (!IsSilent()) {
+            std::wstring doneMsg =
+                Tr(L"分区还原已完成，用时 ") + ElapsedText() + Tr(L"。");
+            if (!m_restoreVerifyImage)
+                doneMsg += Tr(L"\n本次未对镜像做全量校验（仅做了毫秒级结构预检）。");
+            MessageBoxW(m_hWnd, doneMsg.c_str(), Tr(L"还原成功"),
+                        MB_OK | MB_ICONINFORMATION);
         }
     } else if (m_needReboot) {
         // 需要重启（还原运行中的系统盘）：静默或用户已选「退出并重启」→ 直接重启

@@ -21,6 +21,7 @@
 #include <objbase.h>
 #include "bootnames.h"
 #include "../common/process.h"
+#include "../common/pathutil.h"
 #include "../common/relocate.h"  // LogBaseDir()：清理前确认没有待执行的暂存任务
 #include "../common/version.h"
 #include "../common/zip.h"  // Crc32（部署后校验，A6）
@@ -51,6 +52,8 @@ bool FileCrc32(const std::wstring& path, uint32_t& out) {
     while (ReadFile(h, tmp, sizeof(tmp), &rd, nullptr) && rd > 0)
         buf.insert(buf.end(), tmp, tmp + rd);
     CloseHandle(h);
+    if (buf.empty())
+        return false;
     out = Crc32(buf.data(), buf.size());
     return true;
 }
@@ -434,6 +437,56 @@ bool IsOurs(const std::vector<BYTE>& b, int kind) {
 }
 }  // namespace
 
+std::string BuildGrubRescueConfigImpl(const std::wstring& rescueDir) {
+    if (rescueDir.empty()) return std::string();
+    const int need = WideCharToMultiByte(CP_UTF8, 0, rescueDir.c_str(), -1,
+                                         nullptr, 0, nullptr, nullptr);
+    if (need <= 1) return std::string();
+    std::string dir(static_cast<size_t>(need), '\0');
+    if (!WideCharToMultiByte(CP_UTF8, 0, rescueDir.c_str(), -1, dir.data(),
+                             need, nullptr, nullptr))
+        return std::string();
+    dir.resize(static_cast<size_t>(need - 1));
+    for (char& c : dir) if (c == '\\') c = '/';
+    if (dir.size() >= 2 && dir[1] == ':') dir.erase(0, 2);
+    if (dir.empty() || dir[0] != '/') dir.insert(dir.begin(), '/');
+    while (dir.size() > 1 && dir.back() == '/') dir.pop_back();
+    auto quote = [](const std::string& value) {
+        std::string q(1, '"');
+        for (char c : value) {
+            if (c == '"' || c == '\\' || c == '$') q.push_back('\\');
+            q.push_back(c);
+        }
+        q.push_back('"');
+        return q;
+    };
+    const std::string kernel = quote(dir + "/vmlinuz-zjrestore");
+    const std::string initrd = quote(dir + "/initramfs-zjrestore.cpio.gz");
+    std::string out;
+    out += "# SeedRecover managed grub.cfg\n";
+    out += "set timeout=0\nset default=0\n";
+    // GRUB's signed NTFS driver reads the system volume directly.  Use the
+    // unique rescue path instead of a guessed (hdN,gptM) device number.
+    // Debian's signed grubx64.efi already contains the required search/NTFS/
+    // linux modules; explicit insmod would try to open separate *.mod files
+    // that we intentionally do not copy to the ESP.
+    out += "if search --no-floppy --file --set=root " + kernel + "; then\n";
+    out += "    linux " + kernel +
+           " console=tty0 nvme_core.io_timeout=1 zjre=1 quiet loglevel=3";
+    // Debian's signed image fixes its config prefix to /EFI/debian, so Menu
+    // and Temp share this file. Rescue init always disarms the independent
+    // Temp chain; the permanent Menu chain remains intact.
+    out += " zjentry=grub\n";
+    out += "    initrd " + initrd + "\n";
+    out += "    boot\n";
+    out += "else\n";
+    out += "    echo \"SeedRecover rescue files were not found; returning to firmware.\"\n";
+    out += "    sleep 2\n";
+    out += "    exit\n";
+    out += "fi\n";
+    return out;
+}
+
 // 找我们已存在的条目；找到返回条目号，否则 -1。
 // 同名（当前品牌）优先；找不到再回退到历史品牌名，保证升级路径只更新不新增。
 int FindOurEntry(bool temporary, const GUID* sig = nullptr,
@@ -599,6 +652,21 @@ bool QueryEspGpt(const std::wstring& espRoot, GUID& sig, DWORD& partNum,
     return true;
 }
 
+std::string Narrow(const std::wstring& w);
+
+const char* Win32ErrorName(DWORD e) {
+    switch (e) {
+        case ERROR_FILE_NOT_FOUND: return "ERROR_FILE_NOT_FOUND";
+        case ERROR_PATH_NOT_FOUND: return "ERROR_PATH_NOT_FOUND";
+        case ERROR_ACCESS_DENIED: return "ERROR_ACCESS_DENIED";
+        case ERROR_DISK_FULL: return "ERROR_DISK_FULL";
+        case ERROR_WRITE_PROTECT: return "ERROR_WRITE_PROTECT";
+        case ERROR_SHARING_VIOLATION: return "ERROR_SHARING_VIOLATION";
+        case ERROR_INVALID_NAME: return "ERROR_INVALID_NAME";
+        default: return "win32-error";
+    }
+}
+
 bool CopyOne(const std::wstring& src, const std::wstring& dst,
              std::string& log) {
     // 直接写（调用方已先删旧载荷；不备份、不写临时文件、不改名 —— 用户
@@ -606,11 +674,10 @@ bool CopyOne(const std::wstring& src, const std::wstring& dst,
     SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
     if (CopyFileW(src.c_str(), dst.c_str(), FALSE))
         return true;
-    char s[512] = {};
-    WideCharToMultiByte(CP_UTF8, 0, dst.c_str(), -1, s, sizeof(s), nullptr,
-                        nullptr);
-    log += std::string("copy ") + s + " failed err=" +
-           std::to_string(GetLastError()) + "\n";
+    const DWORD e = GetLastError();
+    log += "copy " + Narrow(src) + " -> " + Narrow(dst) +
+           " failed err=" + std::to_string(e) + " (" +
+           Win32ErrorName(e) + ")\n";
     return false;
 }
 
@@ -661,6 +728,136 @@ bool WriteBootRecord(const std::wstring& path, const void* data, DWORD length,
 bool DirExists(const std::wstring& p) {
     DWORD a = GetFileAttributesW(p.c_str());
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+bool EnsurePlainDirectory(const std::wstring& path, std::string& log) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES)
+        return (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+               !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+    const std::wstring parent = ParentDir(path);
+    if (parent.empty() || parent == path ||
+        !EnsurePlainDirectory(parent, log)) {
+        log += "refuse rescue directory through missing/reparse ancestor: " +
+               Narrow(path) + "\n";
+        return false;
+    }
+    if (!CreateDirectoryW(path.c_str(), nullptr) &&
+        GetLastError() != ERROR_ALREADY_EXISTS) {
+        log += "create rescue directory failed: " + Narrow(path) +
+               " err=" + std::to_string(GetLastError()) + "\n";
+        return false;
+    }
+    const DWORD after = GetFileAttributesW(path.c_str());
+    return after != INVALID_FILE_ATTRIBUTES &&
+           (after & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(after & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+bool GrubConfigOwnedOrAbsent(const std::wstring& path, std::string& log) {
+    static const char kMarker[] = "# SeedRecover managed grub.cfg\n";
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD missing = GetLastError();
+        return missing == ERROR_FILE_NOT_FOUND || missing == ERROR_PATH_NOT_FOUND;
+    }
+    if ((attrs & FILE_ATTRIBUTE_DIRECTORY) || (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        log += "refuse non-plain Debian GRUB config: " + Narrow(path) + "\n";
+        return false;
+    }
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                           OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    char head[128] = {};
+    DWORD got = 0;
+    const bool read = ReadFile(h, head, sizeof(head) - 1, &got, nullptr) != FALSE;
+    CloseHandle(h);
+    const size_t marker = sizeof(kMarker) - 1;
+    if (!read || got < marker || memcmp(head, kMarker, marker) != 0) {
+        log += "third-party /EFI/debian/grub.cfg preserved; compact GRUB chain not installed\n";
+        return false;
+    }
+    return true;
+}
+
+bool DeploySystemRescueFile(const std::wstring& src,
+                            const std::wstring& dst,
+                            std::string& log) {
+    uint32_t srcCrc = 0;
+    if (!FileCrc32(src, srcCrc)) {
+        log += "system rescue source missing/unreadable: " + Narrow(src) + "\n";
+        return false;
+    }
+    const DWORD dstAttrs = GetFileAttributesW(dst.c_str());
+    if (dstAttrs != INVALID_FILE_ATTRIBUTES &&
+        ((dstAttrs & FILE_ATTRIBUTE_DIRECTORY) ||
+         (dstAttrs & FILE_ATTRIBUTE_REPARSE_POINT))) {
+        log += "system rescue destination is not a plain file: " +
+               Narrow(dst) + "\n";
+        return false;
+    }
+    uint32_t dstCrc = 0;
+    if (FileCrc32(dst, dstCrc) && dstCrc == srcCrc) {
+        log += "keep system rescue " + Narrow(dst) + " (unchanged)\n";
+        return true;
+    }
+    wchar_t suffix[64] = {};
+    swprintf(suffix, 64, L".new-%lu-%llu", GetCurrentProcessId(),
+             static_cast<unsigned long long>(GetTickCount64()));
+    const std::wstring temp = dst + suffix;
+    const DWORD old = GetFileAttributesW(temp.c_str());
+    if (old != INVALID_FILE_ATTRIBUTES) {
+        if ((old & FILE_ATTRIBUTE_DIRECTORY) ||
+            (old & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            log += "system rescue temporary path is not a plain file: " +
+                   Narrow(temp) + "\n";
+            return false;
+        }
+        DeleteFileW(temp.c_str());
+    }
+    if (!CopyFileW(src.c_str(), temp.c_str(), TRUE)) {
+        log += "write system rescue failed: " + Narrow(dst) +
+               " err=" + std::to_string(GetLastError()) + "\n";
+        return false;
+    }
+    uint32_t tempCrc = 0;
+    const bool verified = FileCrc32(temp, tempCrc) && tempCrc == srcCrc &&
+        MoveFileExW(temp.c_str(), dst.c_str(),
+                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+    if (!verified) {
+        log += "replace/verify system rescue FAILED: " + Narrow(dst) + "\n";
+        if (GetFileAttributesW(temp.c_str()) != INVALID_FILE_ATTRIBUTES)
+            DeleteFileW(temp.c_str());
+        return false;
+    }
+    log += "system rescue written: " + Narrow(dst) + "\n";
+    return true;
+}
+
+bool DeploySystemRescueFiles(const std::wstring& exeDir,
+                             std::wstring& rescueDir,
+                             std::string& log) {
+    const std::wstring root = ProductRootDir();
+    if (root.empty()) {
+        log += "system rescue product root is unavailable\n";
+        return false;
+    }
+    rescueDir = JoinPath(JoinPath(root, L"System"), L"Rescue");
+    if (!EnsurePlainDirectory(rescueDir, log)) return false;
+    const std::pair<std::wstring, std::wstring> files[] = {
+        {L"bootfiles\\vmlinuz-zjrestore", L"vmlinuz-zjrestore"},
+        {L"bootfiles\\initramfs-zjrestore.cpio.gz",
+         L"initramfs-zjrestore.cpio.gz"},
+    };
+    for (const auto& f : files) {
+        if (!DeploySystemRescueFile(JoinPath(exeDir, f.first),
+                                    JoinPath(rescueDir, f.second), log))
+            return false;
+    }
+    const std::string build = std::string(SEEDRECOVER_VERSION) + "\n";
+    return WriteBootRecord(JoinPath(rescueDir, L"rescue-build.txt"),
+                           build.data(), static_cast<DWORD>(build.size()), log);
 }
 
 // 宽 → UTF-8（bcd_parse 的判定用的是窄串）。
@@ -831,6 +1028,10 @@ bool RemoveTree(const std::wstring& path) {
 }
 
 }  // namespace
+
+std::string BuildGrubRescueConfig(const std::wstring& rescueDir) {
+    return BuildGrubRescueConfigImpl(rescueDir);
+}
 
 // ── 用户自选开机热键（UEFI Key####）公开接口 ─────────────────────
 int UefiHotkeyChoiceCount() { return kHotkeyChoiceCount; }
@@ -1339,6 +1540,7 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
     if (installedNum) *installedNum = -1;
     if (!EnableEnvPrivilege(log))
         return false;
+    log += "rescue asset dir: " + Narrow(exeDir) + "\n";
 
     // Firmware/direct and shim chains do not need BCD cleanup. Preserve any
     // pre-existing one-time sequence (including other software's choices).
@@ -1361,8 +1563,47 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
     //    否则会行继续、把下一行代码吞掉）
     std::wstring efiDir = espRoot + L"EFI";
     std::wstring dir = efiDir + L"\\SeedRecover";
-    CreateDirectoryW(efiDir.c_str(), nullptr);
-    CreateDirectoryW(dir.c_str(), nullptr);
+    if (!EnsurePlainDirectory(efiDir, log) ||
+        !EnsurePlainDirectory(dir, log))
+        return false;
+
+    SbMode mode = CurrentSbMode();
+    std::string mlog = std::string("secure boot mode: ") + SbModeName(mode);
+    mlog += "\n";
+    log += mlog;
+
+    // Standard and Secure Boot UEFI paths share one compact chain. Keep the
+    // 29 MB kernel/initramfs in the visible product directory and put only the
+    // signed shim, signed GRUB and a tiny generated config on the ESP.
+    const bool useGrubChain = mode == SbMode::None || mode == SbMode::Grub;
+    std::wstring rescueDir;
+    std::wstring grubModeDir;
+    if (useGrubChain) {
+        uint32_t preflightCrc = 0;
+        const bool sourcePreflight =
+            FileCrc32(JoinPath(exeDir, L"bootfiles\\sb\\shimx64.efi"),
+                      preflightCrc) &&
+            FileCrc32(JoinPath(exeDir, L"bootfiles\\sb\\grubx64.efi"),
+                      preflightCrc);
+        if (!RescueSourcesAllReadable({sourcePreflight}) ||
+            !DeploySystemRescueFiles(exeDir, rescueDir, log)) {
+            log += "system rescue payload was not prepared; ESP payload untouched\n";
+            return false;
+        }
+        grubModeDir = temporary ? L"Temp" : L"Menu";
+        if (!EnsurePlainDirectory(JoinPath(dir, grubModeDir), log)) {
+            log += "safe GRUB mode directory is unavailable; ESP payload untouched\n";
+            return false;
+        }
+        const std::wstring sharedGrubDir = JoinPath(efiDir, L"debian");
+        const std::wstring sharedGrubCfg = JoinPath(sharedGrubDir, L"grub.cfg");
+        if (!EnsurePlainDirectory(sharedGrubDir, log) ||
+            !GrubConfigOwnedOrAbsent(sharedGrubCfg, log)) {
+            log += "shared Debian-prefix GRUB config is unavailable; ESP payload untouched\n";
+            return false;
+        }
+    }
+
     // 旧版载荷（EFI\ZJRESTORE 等）先回收，否则 ESP 空间检查会把可用空间
     // 算少 20–30MB，明明够装却报“空间不足”（2026-12-06 用户现场）。
     const unsigned long long legacyReclaimed =
@@ -1417,11 +1658,6 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
     //             UKI)。标准机制，但首次要在 MokManager 注册一次公钥。
     //   bootapp ：BCD bootapp → efiloader.efi → 我们的 UKI。零用户交互，但依赖
     //             `nointegritychecks`（关掉 bootmgr 的完整性校验）。
-    SbMode mode = CurrentSbMode();
-    std::string mlog = std::string("secure boot mode: ") + SbModeName(mode);
-    mlog += "\n";
-    log += mlog;
-
     std::wstring targetPath = kKernelPath;
     const wchar_t* cmdLine = kCmdLine;
     // N8（2026-11-07）：命令行带上入口类型，救援层据此区分 menu / temp，diag 可读。
@@ -1450,21 +1686,16 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
         cmdLine = nullptr;
     } else
 #endif
-    if (mode == SbMode::Grub) {
-        // shim（**微软双签：CA2011 + CA2023**）→ Debian 签名的 GRUB（shim 内嵌同一把
-        // 证书，**无需 MOK 注册**）→ grub.cfg 用普通 `linux`/`initrd` 加载我们的内核。
-        // 2026-09-23 换链（备选 B）：Ubuntu → Debian。原因：Ubuntu 的 shim 目前只带
-        // CA2011 单签，**2026 新出厂只信 CA2023 的固件起不来**；Debian 的是双签。
-        // 不再需要 mmx64/fbx64 —— 那是 MOK 备选线的资产（本项目 grub 模式用不到）。
+    if (useGrubChain) {
+        // Separate Menu/Temp directories make the signed shim load its own
+        // signed GRUB and adjacent config. Only the temporary copy is removed
+        // by the rescue init before plugin dispatch, preventing a boot loop.
         files = {
-            {L"\\bootfiles\\sb\\shimx64.efi", L"shimx64.efi"},
-            {L"\\bootfiles\\sb\\grubx64.efi", L"grubx64.efi"},
-            {L"\\bootfiles\\sb\\grub.cfg", L"grub.cfg"},
-            {L"\\bootfiles\\vmlinuz-zjrestore", L"vmlinuz-zjrestore"},
-            {L"\\bootfiles\\initramfs-zjrestore.cpio.gz",
-             L"initramfs-zjrestore.cpio.gz"},
+            {L"\\bootfiles\\sb\\shimx64.efi", grubModeDir + L"\\shimx64.efi"},
+            {L"\\bootfiles\\sb\\grubx64.efi", grubModeDir + L"\\grubx64.efi"},
         };
-        targetPath = L"\\EFI\\SeedRecover\\shimx64.efi";
+        targetPath = L"\\EFI\\SeedRecover\\" + grubModeDir +
+                     L"\\shimx64.efi";
         cmdLine = nullptr;
     } else if (mode == SbMode::Bootapp) {
         // bootmgr 加载 efiloader，efiloader 再加载我们的 UKI（命令行/initrd 都在
@@ -1474,23 +1705,6 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
             {L"\\bootfiles\\sb\\zjrestore-uki.efi", L"zjrestore-uki.efi"},
         };
         useFirmwareEntry = false;
-    } else {
-        files = {
-            {L"\\bootfiles\\vmlinuz-zjrestore",
-             L"vmlinuz-zjrestore.efi"},
-            {L"\\bootfiles\\initramfs-zjrestore.cpio.gz",
-             L"initramfs-zjrestore.cpio.gz"},
-        };
-        // PIT-195（2026-10-31）：**暂存**用的启动项改指一份独立的内核副本
-        // `vmlinuz-zjtemp.efi`。原因：单次启动一旦把启动项置顶（不依赖固件是否
-        // 认 BootNext），万一救援层跑不起来就必须能"自己失效"，否则每次开机都
-        // 往救援里撞 = 死循环。救援层重启前删掉这份副本即可——常驻菜单用的
-        // `vmlinuz-zjrestore.efi` 不受影响。
-        if (temporary) {
-            files.push_back({L"\\bootfiles\\vmlinuz-zjrestore",
-                             L"vmlinuz-zjtemp.efi"});
-            targetPath = L"\\EFI\\SeedRecover\\vmlinuz-zjtemp.efi";
-        }
     }
 
     // 定点清 stale：不同 Secure Boot 走法部署的文件集不同（直启内核 / shim 一套 /
@@ -1505,6 +1719,8 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
             keepNames.push_back(f.second);
         keepNames.push_back(L"rescue-build.txt");
         keepNames.push_back(L"firmware-boot.txt");  // NVRAM 启动序快照（KB 级）
+        keepNames.push_back(L"Menu");              // 常驻最小 GRUB 链
+        keepNames.push_back(L"Temp");              // 一次性最小 GRUB 链
         // `backup-*` 已由 CleanupLegacyRescueBackups 全量清掉（不再保留载荷备份）；
         // 这里只删"不属于本次文件集"的条目。`.pre.bak`（写前 NVRAM 原始值）保留。
         WIN32_FIND_DATAW fd;
@@ -1587,6 +1803,28 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
             needFull += ssz;
             reclaim += dsz;
             items.push_back({src, dst, true, ssz, dsz});
+        }
+    }
+
+    // 2026-12-12：源资产门禁必须先于任何旧载荷删除。单文件缓存内层 EXE
+    // 可能没有 bootfiles；旧实现会把 ESP 上可用的旧载荷删掉，再 CopyFileW
+    // 失败（err=3），留下不可启动的残骸。这里逐项记录缺失源并直接失败，
+    // 不碰 ESP 上的旧文件。
+    {
+        std::vector<bool> srcReadable;
+        srcReadable.reserve(items.size());
+        for (size_t i = 0; i < items.size(); ++i)
+            srcReadable.push_back(srcOk[i] != 0);
+        if (!RescueSourcesAllReadable(srcReadable)) {
+            for (size_t i = 0; i < items.size(); ++i) {
+                if (!srcOk[i])
+                    log += "rescue asset missing: " + Narrow(items[i].src) +
+                           "\n";
+            }
+            log += "rescue deploy aborted before removing old payload "
+                   "(source asset missing)\n";
+            log += RescuePayloadWriteFailedMessage() + "\n";
+            return false;
         }
     }
 
@@ -1703,6 +1941,18 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
             return false;
         }
     }
+    if (useGrubChain) {
+        const std::string config = BuildGrubRescueConfigImpl(rescueDir);
+        if (config.empty() ||
+            !WriteBootRecord(JoinPath(JoinPath(efiDir, L"debian"), L"grub.cfg"),
+                             config.data(), static_cast<DWORD>(config.size()), log)) {
+            log += "GRUB rescue config write/readback FAILED\n";
+            if (MustRemoveBootEntryAfterFailure(payloadRemoved))
+                removeOurEntries(temporary);
+            return false;
+        }
+        log += "minimal GRUB chain ready: " + Narrow(rescueDir) + "\n";
+    }
     {
         std::string vb = std::string(SEEDRECOVER_VERSION) + "\n";
         HANDLE hv = CreateFileW((dir + L"\\rescue-build.txt").c_str(),
@@ -1722,21 +1972,22 @@ bool InstallUefiBootEntry(const std::wstring& espRoot,
                  (unsigned long long)(GetTickCount64() - tDetect));
         log += tb;
     }
-    if (mode == SbMode::None)
-        SetFileAttributesW((dir + L"\\vmlinuz-zjrestore.efi").c_str(),
-                           FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
-    // PIT-195：暂存用的临时内核必须在**挂载期间**确认落盘（复核阶段 ESP 已卸载，
-    // 看不到文件 —— 这是 0.9.69 首次实机的回归点）。
-    if (temporary && mode == SbMode::None) {
-        const std::wstring tmpK = dir + L"\\vmlinuz-zjtemp.efi";
-        const DWORD ta = GetFileAttributesW(tmpK.c_str());
-        if (ta == INVALID_FILE_ATTRIBUTES || (ta & FILE_ATTRIBUTE_DIRECTORY)) {
-            log += "temporary kernel NOT deployed: vmlinuz-zjtemp.efi\n";
-            return false;
+    // The one-shot entry must be able to become non-loadable while the ESP is
+    // mounted.  Its independent Temp/shimx64.efi is removed by rescue init;
+    // the permanent Menu chain and the product-directory kernel stay intact.
+    if (temporary && useGrubChain) {
+        for (const wchar_t* name : {L"shimx64.efi", L"grubx64.efi"}) {
+            const DWORD ta = GetFileAttributesW(
+                (JoinPath(JoinPath(dir, L"Temp"), name)).c_str());
+            if (ta == INVALID_FILE_ATTRIBUTES ||
+                (ta & FILE_ATTRIBUTE_DIRECTORY) ||
+                (ta & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                log += "temporary GRUB file NOT deployed: " +
+                       Narrow(std::wstring(name)) + "\n";
+                return false;
+            }
         }
-        SetFileAttributesW(tmpK.c_str(), FILE_ATTRIBUTE_HIDDEN |
-                                             FILE_ATTRIBUTE_SYSTEM);
-        log += "temporary kernel ready (vmlinuz-zjtemp.efi)\n";
+        log += "temporary GRUB chain ready (Temp guarded by rescue init)\n";
     }
 
     // ── bootapp 走法：BCD bootapp 条目（bootmgr → efiloader → 我们的 UKI）──
@@ -2020,9 +2271,11 @@ bool UefiEntryOnEsp(const std::wstring& root, bool temporary, int& num, std::str
     DWORD attributes = 0; WORD pathBytes = 0;
     memcpy(&attributes, option.data(), 4); memcpy(&pathBytes, option.data() + 4, 2);
     const auto mode = CurrentSbMode();
-    const bool shim = mode == SbMode::Shim || mode == SbMode::Grub;
-    const std::wstring wantedPath = shim ? L"\\EFI\\SeedRecover\\shimx64.efi" :
-        temporary ? L"\\EFI\\SeedRecover\\vmlinuz-zjtemp.efi" : kKernelPath;
+    const bool shim = mode != SbMode::Bootapp;
+    const std::wstring wantedPath = shim
+        ? L"\\EFI\\SeedRecover\\" + std::wstring(temporary ? L"Temp" : L"Menu") +
+              L"\\shimx64.efi"
+        : kKernelPath;
     if (!(attributes & 1) || _wcsicmp(path.c_str(), wantedPath.c_str()) != 0) return false;
     const size_t optionalAt = 6 + (desc.size() + 1) * 2 + pathBytes;
     const std::wstring command = std::wstring(kCmdLine) +

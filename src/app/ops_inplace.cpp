@@ -160,6 +160,12 @@ int RunDirectRestore(const RestoreRequest& req, const PartitionInfo& target,
     }
     const InPlacePreservePolicy policy = ResolveInPlacePreservePolicy(
         req.keepOld, req.preserveOld, req.formatTarget);
+    if (req.overlayTarget && (policy.preserveOld || req.formatTarget)) {
+        err = Tr("直接恢复系统不能与保留旧系统或格式化同时使用；已中止。");
+        LogError(err);
+        ProgressDone("restore", "failed");
+        return 4;
+    }
     bool bootIncomplete = false;
     WimEngine wim;
     if (!wim.ok()) {
@@ -197,6 +203,18 @@ int RunDirectRestore(const RestoreRequest& req, const PartitionInfo& target,
             return 1;
         }
         oldPreserved = true;
+    } else if (req.overlayTarget) {
+        // 2026-12-12 用户定稿：没有旧系统时的「直接恢复系统」。不格式化、
+        // 不清空目录；镜像覆盖同名文件，其他文件保留。写盘前仍复核目标身份。
+        std::string idErr;
+        if (!RecheckTargetBeforeWrite(target, L"", L"overlay restore", idErr)) {
+            err = Tr("目标分区在确认后发生了变化，已在覆盖安装前中止：") + idErr;
+            LogError(err);
+            ProgressDone("restore", "failed");
+            return 4;
+        }
+        LogInfo("overlay restore: keep existing files; no format/clear");
+        ProgressUpdate("restore", 1, "overlay");
     } else {
         // 阶段 2 收敛：格式化与「只清空内容」走同一个入口 PrepareTargetVolume，
         // 与 A 引擎的 formatSwap 共用实现（PIT-211 / PIT-214）。行为保持不变：
@@ -752,10 +770,10 @@ bool InstallFirstBootCleanup(const std::wstring& newDir,
         log += "first-boot cleanup helper missing: zj-restore-boot.exe\n";
         return false;
     }
-    const std::wstring dir = newDir + L"\\ProgramData\\SeedRecover";
+    const std::wstring dir = newDir + L"\\SeedRecover\\State";
     const std::wstring startup =
         newDir + L"\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup";
-    CreateDirectoryW((newDir + L"\\ProgramData").c_str(), nullptr);
+    CreateDirectoryW((newDir + L"\\SeedRecover").c_str(), nullptr);
     CreateDirectoryW(dir.c_str(), nullptr);
     CreateDirectoryW(startup.c_str(), nullptr);
     const std::wstring dst = dir + L"\\zj-restore-boot.exe";

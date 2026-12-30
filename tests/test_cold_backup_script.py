@@ -23,7 +23,7 @@ RESTORE_MILESTONES = [
     ('正在处理镜像, 请稍候...', '\nunlock_image\n'),
     ('正在扫描系统文件, 请稍候...', '"$WIMLIB" extract'),
     ('正在保存启动菜单, 请稍候...', 'zj_boot_stash /tmp/zj_pre'),
-    ('正在恢复启动菜单, 请稍候...', 'MENU: payload restored to new root'),
+    ('正在恢复启动菜单, 请稍候...', 'MENU: payload restored to Program Files'),
     ('正在清除目标分区, 请稍候...', 'keep existing NTFS'),
     ('正在处理目标分区', 'timeout 300 mkntfs'),
     ('正在写入系统文件', 'run_apply "$APPLY_TGT"'),

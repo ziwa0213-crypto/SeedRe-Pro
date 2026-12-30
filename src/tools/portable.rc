@@ -1,6 +1,8 @@
-// 单文件（便携）版资源：只放**品牌图标**（用户 2026-11-01 反馈"单文件忘加图标"）。
-// 说明：根目录启动器本来只有 UI 带图标、CLI 不带（AGENTS §17.3）；
-// 单文件是面向用户的"一个文件"，按 UI 处理 —— 带品牌图标。
+// 单文件 GUI 资源：品牌图标 + 与管理程序相同的管理员清单。
+// GUI 首次启动需要把固定运行文件装入 C:\Program Files\SeedRecover；
+// 它必须在外层解包前就提权，不能等内层 GUI 启动。
+// CLI 单文件不用此 RC，继续保持 asInvoker 和脚本可重定向输出语义。
 #include <windows.h>
 
 1 ICON "resources/SeedRecover.ico"
+1 24 "src/gui/SeedRecoverUI.manifest"

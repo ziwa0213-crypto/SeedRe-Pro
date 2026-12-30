@@ -35,9 +35,13 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
     with tempfile.TemporaryDirectory(prefix="portable-smoke-", dir=scratch) as work:
         env = os.environ.copy()
         env.update(LOCALAPPDATA=work, TEMP=work, TMP=work, SEEDRECOVER_LANG="en")
-        app = Path(work) / "SeedRecover" / "app"
+        product = Path(work) / "SeedRecover"
+        product.mkdir()
+        package_run = product / package.name
+        shutil.copyfile(package, package_run)
+        app = product / "Runtime" / "app"
 
-        def run(command: str, *extra: str, executable: Path = package) -> bytes:
+        def run(command: str, *extra: str, executable: Path = package_run) -> bytes:
             p = subprocess.run([str(executable), command, *extra], env=env, cwd=work,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                creationflags=subprocess.CREATE_NO_WINDOW, timeout=120)
@@ -53,7 +57,7 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
                 raise RuntimeError("legacy package footer invalid")
             start = struct.unpack("<Q", old[-8:])[0]
             worker = (ROOT / "build/portable_worker.exe").read_bytes()
-            reader = Path(work) / "current-reader-old-payload.exe"
+            reader = product / "current-reader-old-payload.exe"
             reader.write_bytes(worker + old[start:-12] + b"ZJFT" + struct.pack("<Q", len(worker)))
             for dll in (ROOT / "third_party/ucrt/x86").glob("*.dll"):
                 shutil.copyfile(dll, Path(work) / dll.name)
@@ -78,7 +82,7 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
         # returned ERROR_INVALID_HANDLE, "句柄无效").  This is the behavioral
         # regression for that fix; the Win7 VM rerun is in results.md.
         redir = Path(work) / "redirect-version.txt"
-        subprocess.run('"%s" version > "%s" 2>&1' % (package, redir),
+        subprocess.run('"%s" version > "%s" 2>&1' % (package_run, redir),
                        shell=True, env=env, cwd=work, timeout=180)
         deadline = time.time() + 30
         while time.time() < deadline:
@@ -146,18 +150,19 @@ def verify(package: Path, expected: str, legacy: Path | None = None) -> None:
         if b"restore" not in run("help"):
             raise RuntimeError("help output missing")
         if legacy:
-            repacked = Path(work) / "selfpacked.exe"
+            repacked_product = Path(work) / "repacked" / "SeedRecover"
+            repacked_product.mkdir(parents=True)
+            repacked = repacked_product / "selfpacked.exe"
             run("pack-self", "--out", str(repacked))
-            env["LOCALAPPDATA"] = str(Path(work) / "repacked-cache")
             if run("version", executable=repacked).strip() != label:
                 raise RuntimeError("selfpacked first launch mismatch")
-            repacked_app = Path(env["LOCALAPPDATA"]) / "SeedRecover/app"
+            repacked_app = repacked_product / "Runtime" / "app"
             for line in ready.read_text(encoding="utf-8").splitlines()[1:]:
                 rel, _, sha = line.rsplit("|", 2)
                 if digest(repacked_app / rel.replace("\\", "/")) != sha:
                     raise RuntimeError("selfpack changed payload: " + rel)
         # The CRT-free bootstrap cleans only its own extracted worker/runtime.
-        bootstrap = Path(work) / "SeedRecover" / "bootstrap"
+        bootstrap = product / "Runtime" / "bootstrap"
         if bootstrap.exists() and list(bootstrap.iterdir()):
             raise RuntimeError("bootstrap worker/runtime left after normal exit")
 

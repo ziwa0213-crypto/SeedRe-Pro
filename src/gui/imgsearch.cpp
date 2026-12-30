@@ -118,22 +118,6 @@ bool ExeUnderTemp(const std::wstring& exeDir) {
     return _wcsnicmp(exeDir.c_str(), t.c_str(), t.size()) == 0;
 }
 
-// exe 是否装在 Program Files / Program Files (x86) 体系下（任一盘符）。
-bool ExeUnderProgramFiles(std::wstring dir) {
-    while (!dir.empty() && (dir.back() == L'\\' || dir.back() == L'/')) dir.pop_back();
-    for (auto& c : dir) c = static_cast<wchar_t>(towlower(c));
-    auto has = [&dir](const std::wstring& key) {
-        size_t pos = dir.find(key);
-        while (pos != std::wstring::npos) {
-            size_t end = pos + key.size();
-            if (end == dir.size() || dir[end] == L'\\') return true;
-            pos = dir.find(key, end);
-        }
-        return false;
-    };
-    return has(L"\\program files (x86)") || has(L"\\program files");
-}
-
 // 规则 2：所有非系统分区，盘根 + 二级子目录（用户 2026-12-07：三级太慢，改回二级）。
 // 目录遍历有上限（kDirCap），避免半个盘的目录树把界面卡住。
 void AppendSubdirs(const std::wstring& dir, int depth, std::vector<Hit>& out,
@@ -214,70 +198,57 @@ void AppendNonSystemDrives(std::vector<Hit>& out,
 
 std::vector<std::wstring> imgsearch::Search(ProgressFn progress) {
     g_cancelled = false;
-    std::vector<Hit> hits;
+    std::vector<std::wstring> out;
+    std::vector<Hit> tier;
     int visited = 0;
     const std::wstring exeDir = seedrecover::ExeDir();
 
-    // 2026-12-06：备份默认落在 LogBaseDir（D:\SeedRecover，目录带隐藏属性）。
-    // 无论安装版还是单文件版，都先直接扫这个家；否则冷备份成功后用户点
-    // 「搜索」永远看不到镜像。
-    AppendDir(seedrecover::LogBaseDir(), hits, progress, &visited);
-    AppendSubdirs(seedrecover::LogBaseDir(), 2, hits, &visited, progress);
-
-    // PIT-201（2026-11-01 用户反馈"单文件版找不到镜像"）：单文件/便携版会把
-    // 自身解压到 %TEMP%\xxxx 再运行，此时"exe 目录"和镜像所在位置毫无关系。
-    // 打包器可以用 ZJ_ORIGIN_DIR 告诉我们"用户实际把单文件放在哪"，先扫那里
-    // （及其上一级），最省事也最准。
-    {
-        wchar_t origin[MAX_PATH + 1] = {};
-        if (::GetEnvironmentVariableW(L"ZJ_ORIGIN_DIR", origin, MAX_PATH) > 0 &&
-            origin[0] != 0) {
-            AppendDir(origin, hits, progress, &visited);
-            const std::wstring up = ParentDirOf(origin);
-            if (!up.empty()) AppendDir(up, hits, progress, &visited);
+    auto append_tier = [&]() {
+        std::stable_sort(tier.begin(), tier.end(),
+                         [](const Hit& a, const Hit& b) { return a.mtime > b.mtime; });
+        for (auto& hit : tier) {
+            if (out.size() >= kCap) break;
+            const bool duplicate = std::any_of(
+                out.begin(), out.end(), [&](const std::wstring& existing) {
+                    return _wcsicmp(existing.c_str(), hit.path.c_str()) == 0;
+                });
+            if (!duplicate) out.push_back(hit.path);
         }
+        tier.clear();
+    };
+
+    // The original single-file folder (before extraction) is the strongest
+    // context.  An already-extracted program uses its own directory.  Search
+    // that directory and every parent first, nearest to farthest.  The
+    // product's own visible root follows because default backups live there.
+    std::wstring originalDir;
+    wchar_t origin[MAX_PATH + 1] = {};
+    if (::GetEnvironmentVariableW(L"ZJ_ORIGIN_DIR", origin, MAX_PATH) > 0 &&
+        origin[0] != 0) {
+        originalDir = origin;
+    } else if (ExeUnderTemp(exeDir)) {
+        // Compatibility with legacy single-file stubs that extracted into
+        // %TEMP% and did not yet pass ZJ_ORIGIN_DIR.
+        const std::wstring parentExe = ParentProcessExePath();
+        if (!parentExe.empty()) originalDir = ParentDirOf(parentExe);
     }
 
-    if (ExeUnderTemp(exeDir)) {
-        // 规则 1：单EXE —— 父进程所在目录 + 其上一级（各一层）
-        std::wstring parentExe = ParentProcessExePath();
-        if (!parentExe.empty()) {
-            std::wstring pdir = ParentDirOf(parentExe);
-            if (!pdir.empty()) {
-                AppendDir(pdir, hits, progress, &visited);
-                std::wstring up = ParentDirOf(pdir);
-                if (!up.empty()) AppendDir(up, hits, progress, &visited);
-            }
-        }
-        // 兜底（PIT-201）：单文件版多半是"从 U 盘/下载目录双击"跑的，
-        // 父进程常是 explorer.exe（→ C:\Windows，什么也没有）。这时按
-        // "程序装在 Program Files"同一套规则扫所有非系统盘，避免"一个镜像
-        // 都找不到"。
-        if (hits.empty())
-            AppendNonSystemDrives(hits, progress, &visited);
-    } else if (ExeUnderProgramFiles(exeDir)) {
-        // 规则 2：程序装在 Program Files → 镜像可能在任何数据盘
-        AppendNonSystemDrives(hits, progress, &visited);
-    } else {
-        // 规则 3：正常 —— exe 目录的上一级，仅一层
-        std::wstring up = ParentDirOf(exeDir);
-        if (!up.empty()) AppendDir(up, hits, progress, &visited);
+    const std::wstring productRoot = seedrecover::LogBaseDir();
+    const auto priorityDirs = imgsearch::PriorityDirs(
+        exeDir, originalDir, productRoot);
+    for (const auto& dir : priorityDirs) {
+        if (g_cancelled) break;
+        AppendDir(dir, tier, progress, &visited);
+        append_tier();
     }
 
-    // 按修改时间新 → 旧（"最新的一个" = 第 0 个）
-    std::stable_sort(hits.begin(), hits.end(),
-                     [](const Hit& a, const Hit& b) { return a.mtime > b.mtime; });
-
-    std::vector<std::wstring> out;
-    out.reserve(hits.size());
-    // PIT-201：以上规则都没找到（单文件解压到 %LOCALAPPDATA%、便携版放在
-    // 任意目录、父进程是 explorer 等）→ 兜底扫所有非系统固定盘（盘根 + 两级子目录）。
-    // 这一步只在"一个都没找到"时执行，不会拖慢常规启动。
-    if (hits.empty())
-        AppendNonSystemDrives(hits, progress, &visited);
-    for (auto& h : hits) {
-        if (std::find(out.begin(), out.end(), h.path) == out.end())
-            out.push_back(std::move(h.path));
+    // A matching image near the original/program folder does not suppress the
+    // documented fallback: users should still see candidates on other local
+    // non-system partitions.  This tier is always last, so the earlier
+    // locations retain priority regardless of file timestamps.
+    if (!g_cancelled) {
+        AppendNonSystemDrives(tier, progress, &visited);
+        append_tier();
     }
     return out;
 }

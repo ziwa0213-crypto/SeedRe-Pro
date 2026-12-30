@@ -46,12 +46,19 @@ class RecoveryGuards(unittest.TestCase):
         # the actual shipped script and the source, plus a VM copy when present.
         import runpy
         check=runpy.run_path(str(ROOT/'tools/check-shell.py'))
-        contents=check['_cpio_members'](ROOT/check['INITRAMFS_PATH'])
+        # The source edition has a pinned, EXE-free template. Check an assembled
+        # copy as well whenever a Windows or a Linux build is present.
+        contents=check['_cpio_members'](ROOT/'bootfiles/initramfs-base.cpio.gz')
         script_name=next(k for k,v in check['INITRAMFS_MEMBERS'].items()
                          if v=='bootfiles/zjrestore-lite.sh')
         sources=[(ROOT/'bootfiles/zjrestore-lite.sh').read_text(encoding='utf-8'),
                  contents[script_name].decode('utf-8')]
-        self.assertEqual(sources[0],sources[1])
+        for base in (ROOT, ROOT/'temp/scratch/linux-build/dist'):
+            archive=base/check['INITRAMFS_PATH']
+            if archive.is_file():
+                sources.append(check['_cpio_members'](archive)[script_name].decode('utf-8'))
+        for actual in sources[1:]:
+            self.assertEqual(sources[0],actual)
         vm=ROOT/'tools/vmtest/base/alpine-stage/zjrestore-lite.sh'
         if vm.exists():
             sources.append(vm.read_text(encoding='utf-8'))
@@ -72,6 +79,18 @@ class RecoveryGuards(unittest.TestCase):
         self.assertIn('legacy-esp', uefi)
         self.assertIn('CopyLegacyRescueLogs', uefi)
         self.assertIn('kernel && initrd', uefi)
+
+    def test_rescue_asset_sources_checked_before_old_payload_delete(self):
+        # 2026-12-12 现场：bootfiles 缺失时仍先删 ESP 旧载荷，再 CopyFileW
+        # 失败 err=3。源资产门禁必须出现在删除旧载荷之前。
+        uefi = (ROOT / 'src/boot/uefi.cpp').read_text(encoding='utf-8')
+        body = uefi.split('bool InstallUefiBootEntry', 1)[1]
+        self.assertLess(body.index('RescueSourcesAllReadable'),
+                        body.index('old payload removed'))
+        guard = (ROOT / 'src/boot/rescue_guard.cpp').read_text(encoding='utf-8')
+        body = guard.split('bool RefreshEspRescuePayload', 1)[1]
+        self.assertLess(body.index('RescueSourcesAllReadable'),
+                        body.index('RemoveOldPayload'))
 
     def test_cold_backup_stray_contracts_offer_force_continue(self):
         # 2026-12-06 用户定稿：C 盘有旧任务/旧契约时不再硬拒绝；确认框给
@@ -110,6 +129,34 @@ class RecoveryGuards(unittest.TestCase):
         self.assertIn('UefiBootTransaction uefiTxn', ops)
         self.assertIn('BcdDeleteActiveEntry', ops)
         self.assertIn('bool BcdDeleteActiveEntry', bcd)
+
+    def test_empty_or_data_partition_backup_is_not_blocked(self):
+        # 学生反馈：程序无权替用户判断该备份什么分区；空分区备份是合法镜像，
+        # 还原侧按数据分区还原，不能再用 Windows 系统文件门槛禁止备份。
+        ops = (ROOT / 'src/app/ops_backup.cpp').read_text(encoding='utf-8')
+        self.assertNotIn('ClassifyBackupSourceRoot', ops)
+        self.assertNotIn('BackupSourceRootKind', ops)
+        staged = (ROOT / 'src/app/ops_staged.cpp').read_text(encoding='utf-8')
+        self.assertIn('RestoreImageKind::kDataOrEmpty', staged)
+        self.assertIn('c.dataImage = true', staged)
+        self.assertIn('data/empty image restore requires in-place access', staged)
+        self.assertIn('req.repairBoot = false', staged)
+        self.assertNotIn('ClassifySystemImage', staged)
+        # 备份/还原必须保留确认提醒：GUI 备份默认取消，数据镜像还原默认取消，
+        # CLI 空/数据分区卷根备份必须要求 --yes。
+        backup = (ROOT / 'src/gui/main_form_backup.cpp').read_text(encoding='utf-8')
+        self.assertIn('ClassifyBackupSourceNotice', backup)
+        self.assertIn('确认备份分区', backup)
+        self.assertIn('仍然备份', backup)
+        self.assertIn('/*defaultIsRight=*/false', backup)
+        restore = (ROOT / 'src/gui/main_form_restore.cpp').read_text(encoding='utf-8')
+        data_confirm = restore.split('bool CMainForm::AskInPlaceDataRestoreConfirm', 1)[1]
+        self.assertIn('/*defaultIdx=*/0', data_confirm)
+        cli = (ROOT / 'src/cli/main.cpp').read_text(encoding='utf-8')
+        self.assertIn('ClassifyBackupSourceNotice', cli)
+        self.assertIn('空分区或数据分区备份需加 --yes 确认', cli)
+        self.assertIn('ClassifyImageForRestore', cli)
+        self.assertIn('将按数据分区就地还原', cli)
 
     def test_old_system_delete_excludes_interrupted_fallback(self):
         menu = (ROOT / 'src/gui/main_form_bootmenu.cpp').read_text(encoding='utf-8')
@@ -151,8 +198,41 @@ class RecoveryGuards(unittest.TestCase):
         grub = (ROOT / 'src/boot/grub.cpp').read_text(encoding='utf-8')
         # BIOS 下没有 fb0 时 zjlog 会按 PIT-247 走英文；用 VESA 帧缓冲让
         # fbcon 生效，中文才可用。升级旧 menu.lst 也要补上该参数。
-        self.assertIn('vga=0x345 nvme_core.io_timeout=1 quiet loglevel=3', grub)
-        self.assertIn('!FileHasUtf8(menu, "vga=0x345")', grub)
+        self.assertIn('setvbe 1024x768x32', grub)
+        self.assertIn('fallback 1', grub)
+        self.assertIn('!FileHasUtf8(menu, "setvbe 1024x768x32")', grub)
+        self.assertIn('nvme_core.io_timeout=1 quiet loglevel=3', grub)
+        self.assertNotIn('vga=0x345', grub)
+
+    def test_compact_uefi_grub_uses_distro_prefix_and_preserves_foreign_config(self):
+        uefi = (ROOT / 'src/boot/uefi.cpp').read_text(encoding='utf-8')
+        self.assertIn('BuildGrubRescueConfigImpl', uefi)
+        self.assertIn('# SeedRecover managed grub.cfg', uefi)
+        self.assertIn('JoinPath(efiDir, L"debian")', uefi)
+        self.assertIn('GrubConfigOwnedOrAbsent', uefi)
+        self.assertIn('third-party /EFI/debian/grub.cfg preserved', uefi)
+        self.assertIn('DeploySystemRescueFiles', uefi)
+        self.assertIn('L"System"', uefi)
+        self.assertIn('L"Rescue"', uefi)
+        self.assertIn('Menu', uefi)
+        self.assertIn('Temp', uefi)
+
+        guard = (ROOT / 'src/boot/rescue_guard.cpp').read_text(encoding='utf-8')
+        self.assertIn('sharedCfg', guard)
+        self.assertIn('third-party /EFI/debian/grub.cfg preserved', guard)
+        self.assertIn('RefreshMinimalGrub', guard)
+
+    @unittest.skipUnless((ROOT / "experiments/restorepoint_lab/b_win/point_job.cpp").is_file(),
+                         "optional restore-point lab is not distributed")
+    def test_point_plan_targets_running_windows_volume_not_store_drive(self):
+        job = (ROOT / 'experiments/restorepoint_lab/b_win/point_job.cpp').read_text(
+            encoding='utf-8')
+        self.assertIn('GetWindowsDirectoryW', job)
+        self.assertIn('point store must be on the running Windows system volume', job)
+        self.assertIn('point_plan::BuildPlan(\n        drive,', job)
+        # The old bug used store.root_name() as both the frozen target drive
+        # and the extents source, producing a D-disk plan for a C-disk broker.
+        self.assertNotIn('const std::string drive = store.root_name().string();', job)
 
     def test_apply_progress_keeps_kernel_console_quiet(self):
         lite = (ROOT / 'bootfiles/zjrestore-lite.sh').read_text(encoding='utf-8')
@@ -211,8 +291,9 @@ class RecoveryGuards(unittest.TestCase):
         # 2026-12-06：冷备默认写到 D:\SeedRecover（目录被程序设为隐藏），
         # GUI「搜索」曾跳过隐藏目录，备份成功后仍显示没有镜像。
         src = (ROOT / 'src/gui/imgsearch.cpp').read_text(encoding='utf-8')
-        self.assertIn('AppendDir(seedrecover::LogBaseDir()', src)
-        self.assertIn('AppendSubdirs(seedrecover::LogBaseDir()', src)
+        self.assertIn('const std::wstring productRoot = seedrecover::LogBaseDir()', src)
+        self.assertIn('imgsearch::PriorityDirs(', src)
+        self.assertIn('for (const auto& dir : priorityDirs)', src)
         self.assertIn('_wcsicmp(fd.cFileName, L"SeedRecover")', src)
         self.assertIn('_wcsicmp(fd.cFileName, L"SeedRecover-logs")', src)
         self.assertNotIn(
@@ -232,6 +313,25 @@ class RecoveryGuards(unittest.TestCase):
         self.assertIn('Windows\\\\System32\\\\ntoskrnl.exe', src)
         self.assertIn('if (DriveHasWindows(root))', src)
         self.assertIn('skip Windows system volume', src)
+        self.assertIn('PriorityDirs(', src)
+        self.assertIn('AppendNonSystemDrives(tier, progress, &visited)', src)
+        # Priority comes from location order, not timestamps or an early
+        # "stop after local hit" branch.  Other data partitions are always
+        # appended last.
+        self.assertNotIn('if (hits.empty())', src)
+        self.assertLess(src.index('for (const auto& dir : priorityDirs)'),
+                        src.index('AppendNonSystemDrives(tier', src.index('std::vector<std::wstring> imgsearch::Search')))
+
+    def test_plugin_dispatch_disarms_temporary_kernel_before_switch_root(self):
+        init = (ROOT / 'bootfiles/alpine/init').read_text(encoding='utf-8')
+        self.assertIn('disarm_temp_kernel_at /tmp/zj_espmark', init)
+        self.assertIn('\nmark_entry_started\n_mark_rc=$?\n', init)
+        self.assertIn('if [ "$_mark_rc" -ne 0 ]; then', init)
+        self.assertLess(init.index('mark_entry_started'),
+                        init.index('zj_boot_dispatch'))
+        target = (ROOT / 'bootfiles/zjtarget.sh').read_text(encoding='utf-8')
+        self.assertIn('vmlinuz-zjtemp.efi', target)
+        self.assertIn('return 10', target)
 
     def test_timeout_comes_from_target_bcd_and_blank_target_defaults_zero(self):
         # 2026-12-06 用户定稿：等待时间按目标系统原值；目标没有 BCD 才是 0。
@@ -325,6 +425,11 @@ class RecoveryGuards(unittest.TestCase):
         self.assertIn('RecoveryDirIsOurs', grub)
         self.assertIn('preserve third-party menu.lst', grub)
         self.assertIn('FILE_ATTRIBUTE_REPARSE_POINT', grub)
+        init = (ROOT / 'bootfiles/alpine/init').read_text(encoding='utf-8')
+        self.assertIn('save_plugin_boot_error', init)
+        self.assertIn('plugin-boot-error.txt', init)
+        selfdiag = (ROOT / 'src/app/selfdiag.cpp').read_text(encoding='utf-8')
+        self.assertIn('EFI\\SeedRecover\\logs', selfdiag)
         uefi = (ROOT / 'src/boot/uefi.cpp').read_text(encoding='utf-8')
         self.assertIn('FILE_ATTRIBUTE_REPARSE_POINT', uefi)
 
@@ -524,6 +629,66 @@ class RecoveryGuards(unittest.TestCase):
         self.assertIn('请保持开机', lite)
         self.assertIn('正在扫描镜像, 请稍候...', lite)
 
+    def test_image_copy_space_preflight_precedes_confirmation_and_copy(self):
+        # 用户现场：39.62 GB 镜像恢复到当前 C 盘，唯一可暂存目录所在 D 盘
+        # 只有 0.45 GB。确认框前必须明确显示并停止，不能等用户确认后再由
+        # worker 复制失败。共享预检也要在创建目录和复制之前再次执行。
+        restore = (ROOT / 'src/gui/main_form_restore.cpp').read_text(
+            encoding='utf-8')
+        body = restore.split('bool CMainForm::PrepareRestorePlacement', 1)[1]
+        body = body.split('void CMainForm::StartRestore', 1)[0]
+        check = body.index('CheckImageCopyLocalSpace(m_wimPath, dir')
+        self.assertLess(body.index('if (dir.empty())'), check)
+        self.assertLess(check, body.index('if (!IsSilent())'))
+        self.assertLess(check, body.index('m_copyImage = true'))
+        self.assertIn('imageBytes', body[check:])
+        self.assertIn('availableBytes', body[check:])
+        self.assertIn('实际可用约',
+                      (ROOT / 'src/common/relocate.cpp').read_text(
+                          encoding='utf-8'))
 
+        menu = (ROOT / 'src/gui/main_form_bootmenu.cpp').read_text(
+            encoding='utf-8')
+        menu_body = menu.split('if (!PrepareRestorePlacement', 1)[1]
+        menu_body = menu_body.split('const int pick = CConfirmDlg::Ask3', 1)[0]
+        self.assertIn('if (!m_placementNote.empty())', menu_body)
+        self.assertIn('full += L"\\n" + m_placementNote;', menu_body)
+
+        ops = (ROOT / 'src/app/ops_space.cpp').read_text(encoding='utf-8')
+        copy = ops.split('int CopyImageToLocalDir', 1)[1]
+        copy = copy.split('// ── A 引擎空间预检', 1)[0]
+        self.assertLess(copy.index('CheckImageCopyLocalSpace(src, destDir'),
+                        copy.index('EnsureDirTree(destDir)'))
+
+    def test_product_runtime_paths_are_confined_to_one_root(self):
+        portable_boot = (ROOT / 'src/tools/portable_bootstrap.c').read_text(
+            encoding='utf-8')
+        portable_main = (ROOT / 'src/tools/portable_main.cpp').read_text(
+            encoding='utf-8')
+        plugin_ops = (ROOT / 'src/app/plugin_ops.cpp').read_text(
+            encoding='utf-8')
+        broker = (ROOT / 'src/plugin/boot_broker.cpp').read_text(
+            encoding='utf-8')
+        update = (ROOT / 'src/common/update.cpp').read_text(encoding='utf-8')
+        pathutil = (ROOT / 'src/common/pathutil.cpp').read_text(encoding='utf-8')
+        self.assertNotIn('LOCALAPPDATA', portable_boot)
+        self.assertNotIn('LOCALAPPDATA', portable_main)
+        self.assertNotIn('CSIDL_LOCAL_APPDATA', portable_boot)
+        self.assertNotIn('CSIDL_COMMON_APPDATA', plugin_ops)
+        self.assertNotIn('CSIDL_COMMON_APPDATA', broker)
+        self.assertIn('static BOOL product_root', portable_boot)
+        self.assertIn('ProductRootForOrigin', portable_main)
+        self.assertIn('ProductRootDir()', plugin_ops)
+        self.assertIn('ProductRootDir()', broker)
+        self.assertIn('ProductRootDir()', update)
+        self.assertIn('ProductRootFromOrigin', pathutil)
+
+    def test_portable_error_dialogs_use_the_unified_product_brand(self):
+        for rel in ('src/tools/portable_bootstrap.c',
+                    'src/tools/portable_main.cpp'):
+            source = (ROOT / rel).read_text(encoding='utf-8')
+            self.assertNotIn('NineTurn', source, rel)
+            expected = 'L"SeedRe Standard"' if rel.endswith('.c') else 'L"芥子还原"'
+            self.assertIn(expected, source, rel)
 if __name__ == '__main__':
     unittest.main()

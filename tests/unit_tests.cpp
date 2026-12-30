@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include <windows.h>
 
@@ -38,6 +39,7 @@
 #include "common/rescue_decision.h"
 #include "common/sysinfo.h"
 #include "common/version.h"
+#include "gui/imgsearch.h"
 #include "common/compname.h"
 #include "common/process.h"
 #include "common/zip.h"
@@ -45,6 +47,7 @@
 #include "common/wait.h"
 #include "common/ea.h"
 #include "disk/partscript.h"
+#include "disk/partinit.h"
 #include "wim/exclude.h"
 #include "wim/wim.h"
 #include "wim/wim_precheck.h"
@@ -65,6 +68,7 @@ TEST(sysinfo_win10_iot_ltsc) {
     auto d = ComposeSystemDescription(r);
     CHECK_EQ(d.full, std::wstring(L"Windows 10 IoT 企业版 LTSC 21H2 19044.4046"));
     CHECK_EQ(d.shortTag, std::wstring(L"Win10.19044"));
+    CHECK_EQ(d.buildNumber, 19044u);
 }
 
 TEST(sysinfo_win11_family_from_build) {
@@ -77,6 +81,7 @@ TEST(sysinfo_win11_family_from_build) {
     auto d = ComposeSystemDescription(r);
     CHECK_EQ(d.full, std::wstring(L"Windows 11 专业版 22631.3155"));
     CHECK_EQ(d.shortTag, std::wstring(L"Win11.22631"));
+    CHECK_EQ(d.buildNumber, 22631u);
 }
 
 TEST(sysinfo_win7_sp1) {
@@ -115,7 +120,9 @@ TEST(sysinfo_missing_build_no_shorttag) {
     RawSysInfo r;
     r.productName = L"Windows 10 Pro";
     r.editionId = L"Professional";
-    CHECK(ComposeSystemDescription(r).shortTag.empty());
+    const auto d = ComposeSystemDescription(r);
+    CHECK(d.shortTag.empty());
+    CHECK_EQ(d.buildNumber, 0u);
 }
 
 TEST(sysinfo_product_falls_back_to_editionid) {
@@ -585,6 +592,49 @@ TEST(pathutil_volume_root_normalization) {
              std::wstring(L"D:\\backup\\a.wim"));
 }
 
+TEST(product_root_stays_in_one_visible_directory) {
+    using seedrecover::ProductRootFromOrigin;
+    wchar_t original[32768] = {};
+    DWORD originalLen = GetEnvironmentVariableW(L"ProgramW6432", original,
+                                                static_cast<DWORD>(std::size(original)));
+    CHECK(SetEnvironmentVariableW(L"ProgramW6432", L"C:\\Program Files"));
+    // 盘根/普通杂项目录中的单文件统一安装到系统标准程序目录。
+    CHECK(ProductRootFromOrigin(L"D:\\") ==
+          L"C:\\Program Files\\SeedRecover");
+    CHECK(ProductRootFromOrigin(L"D:\\downloads") ==
+          L"C:\\Program Files\\SeedRecover");
+    // 已放入明确 SeedRecover 文件夹的便携版尊重用户目录。
+    CHECK(ProductRootFromOrigin(L"D:\\SeedRecover") ==
+          L"D:\\SeedRecover");
+    CHECK(ProductRootFromOrigin(L"d:\\Apps\\seedrecover\\") ==
+          L"d:\\Apps\\seedrecover");
+    if (originalLen && originalLen < std::size(original))
+        SetEnvironmentVariableW(L"ProgramW6432", original);
+    else
+        SetEnvironmentVariableW(L"ProgramW6432", nullptr);
+}
+
+TEST(image_search_priority_prefers_original_location_then_ancestors_then_product)
+{
+    const auto portable = imgsearch::PriorityDirs(
+        L"D:\\Download\\SeedRecover\\Runtime\\app",
+        L"D:\\Download",
+        L"D:\\Download\\SeedRecover");
+    CHECK_EQ(portable.size(), size_t(3));
+    CHECK_EQ(portable[0], std::wstring(L"D:\\Download"));
+    CHECK_EQ(portable[1], std::wstring(L"D:\\"));
+    CHECK_EQ(portable[2], std::wstring(L"D:\\Download\\SeedRecover"));
+
+    // Already-extracted builds keep their selected program folder first; the
+    // same product directory is not repeated after its parents.
+    const auto extracted = imgsearch::PriorityDirs(
+        L"E:\\Apps\\SeedRecover", L"", L"E:\\Apps\\SeedRecover");
+    CHECK_EQ(extracted.size(), size_t(3));
+    CHECK_EQ(extracted[0], std::wstring(L"E:\\Apps\\SeedRecover"));
+    CHECK_EQ(extracted[1], std::wstring(L"E:\\Apps"));
+    CHECK_EQ(extracted[2], std::wstring(L"E:\\"));
+}
+
 TEST(pathutil_parent_dir) {
     CHECK_EQ(ParentDir(L"D:\\backup\\a.wim"), std::wstring(L"D:\\backup"));
     CHECK_EQ(ParentDir(L"D:\\a.wim"), std::wstring(L"D:\\"));  // 盘符根带分隔符
@@ -713,13 +763,15 @@ TEST(pathutil_boot_asset_dir_portable) {
 }
 
 // ── pending_task：N20 批2（④）旧系统"上次任务未完成"标记（读到即自删）──
-// 救援层回滚成功后写 `<根>\ProgramData\SeedRecover\last-task-unfinished.txt`；
+// 救援层回滚成功后写 `<根>\SeedRecover\State\last-task-unfinished.txt`；
 // GUI 启动读到就删，保证只打扰一次。这里验证「读到内容 + 文件消失 + 二次为假」。
 TEST(pending_task_marker_read_then_self_delete) {
     wchar_t tmp[MAX_PATH] = {};
     GetTempPathW(MAX_PATH, tmp);
-    std::wstring base = std::wstring(tmp) + L"sr-pending-test";
-    std::wstring dir = base + L"\\SeedRecover";
+    std::wstring base = std::wstring(tmp) + L"sr-pending-test-" +
+                        std::to_wstring(GetCurrentProcessId()) + L"-" +
+                        std::to_wstring(GetTickCount64());
+    std::wstring dir = base + L"\\State";
     RemoveDirectoryW(dir.c_str());
     RemoveDirectoryW(base.c_str());
     CHECK(MakeDirTree(dir));
@@ -1186,6 +1238,54 @@ TEST(relocate_drive_choice_requires_space) {
              L'\0');
 }
 
+TEST(image_copy_local_space_requires_margin_and_rejects_overflow) {
+    const unsigned long long mib = 1ull << 20;
+    const unsigned long long gib = 1ull << 30;
+    CHECK(seedrecover::ImageCopySpaceSufficient(0, 512 * mib));
+    CHECK(seedrecover::ImageCopySpaceSufficient(1, 512 * mib + 1));
+    CHECK(!seedrecover::ImageCopySpaceSufficient(1, 512 * mib));
+    CHECK(!seedrecover::ImageCopySpaceSufficient(39 * gib + 620 * mib, 450 * mib));
+    CHECK(!seedrecover::ImageCopySpaceSufficient(
+        std::numeric_limits<unsigned long long>::max(),
+        std::numeric_limits<unsigned long long>::max()));
+}
+
+TEST(image_copy_local_space_preflight_reads_real_file_and_fails_closed) {
+    wchar_t exe[MAX_PATH] = {};
+    CHECK(GetModuleFileNameW(nullptr, exe, MAX_PATH) > 0);
+    const std::wstring src = exe;
+    const std::wstring dest = src.substr(0, 2) + L"\\";
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    CHECK(GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &fad));
+    ULARGE_INTEGER expected = {};
+    expected.HighPart = fad.nFileSizeHigh;
+    expected.LowPart = fad.nFileSizeLow;
+    ULARGE_INTEGER diskAvailable = {};
+    CHECK(GetDiskFreeSpaceExW(dest.c_str(), &diskAvailable, nullptr, nullptr));
+    const bool expectedOk =
+        diskAvailable.QuadPart >= expected.QuadPart +
+                                   kImageCopySafetyMarginBytes;
+
+    unsigned long long fileBytes = 0;
+    unsigned long long availableBytes = 0;
+    std::string error;
+    const bool ok = CheckImageCopyLocalSpace(src, dest, &fileBytes,
+                                             &availableBytes, error);
+    CHECK_EQ(ok, expectedOk);
+    CHECK_EQ(fileBytes, expected.QuadPart);
+    CHECK_EQ(availableBytes, diskAvailable.QuadPart);
+    CHECK_EQ(error.empty(), expectedOk);
+
+    fileBytes = 99;
+    availableBytes = 99;
+    error.clear();
+    CHECK(!CheckImageCopyLocalSpace(src + L".missing", dest, &fileBytes,
+                                    &availableBytes, error));
+    CHECK_EQ(fileBytes, 0ull);
+    CHECK_EQ(availableBytes, 0ull);
+    CHECK(!error.empty());
+}
+
 // 用户 2026-11-14 第 7 条：确认框里“相对重要的警告”标红（不加粗）。
 // 纯逻辑挑第一个命中的短语；优先级从强到弱。
 TEST(danger_highlight_pick) {
@@ -1246,33 +1346,6 @@ TEST(portable_source_outside_target_rule) {
     CHECK(PortableSourceOutsideTarget(L"d:\\x.exe", L'c'));
     CHECK(!PortableSourceOutsideTarget(L"", L'C'));
     CHECK(!PortableSourceOutsideTarget(L"D:\\x.exe", 0));
-}
-
-// 用户 2026-10-17 规则 ①：日志根优先「已安装的程序目录」——
-// `<ProgramFiles>\SeedRecover\logs`，但 PE 里 Program Files 可能是离线系统盘
-// （还原目标）→ 不能用；装 Windows 的盘与程序目录不同盘时也不能用。
-TEST(log_home_install_dir_rule) {
-    using seedrecover::UseInstallDirLogHome;
-    // 最常见：C: 装 Windows，程序装在 C:\Program Files\SeedRecover
-    CHECK(UseInstallDirLogHome(L"C:\\Program Files\\SeedRecover", L"C:\\Windows",
-                              false));
-    // 盘符大小写不敏感
-    CHECK(UseInstallDirLogHome(L"c:\\Program Files\\SeedRecover", L"C:\\Windows",
-                              false));
-    // Windows 装在 D: → D:\Program Files\SeedRecover
-    CHECK(UseInstallDirLogHome(L"D:\\Program Files\\SeedRecover", L"D:\\Windows",
-                              false));
-    // 不同盘：D: 的程序目录 + C: 的 Windows → 不用（Program Files 目录不在本系统里）
-    CHECK(!UseInstallDirLogHome(L"D:\\Program Files\\SeedRecover", L"C:\\Windows",
-                               false));
-    // PE：winDir 在 RAM（X:），Program Files 可能是离线系统盘 → 一律不用
-    CHECK(!UseInstallDirLogHome(L"C:\\Program Files\\SeedRecover", L"X:\\Windows",
-                               true));
-    // 空/非法路径 → 不用
-    CHECK(!UseInstallDirLogHome(L"", L"C:\\Windows", false));
-    CHECK(!UseInstallDirLogHome(L"Program Files\\SeedRecover", L"C:\\Windows",
-                               false));
-    CHECK(!UseInstallDirLogHome(L"C:\\Program Files\\SeedRecover", L"", false));
 }
 
 // Q1「先落盘后搬家」触发判据（relocate.h::ShouldSettleHome）：还原只格式化
@@ -1877,6 +1950,28 @@ TEST(uefi_rescue_removal_verifies_references_before_and_after_deletion) {
             if (scenario>=2) CHECK_EQ(writes,0);
         } else CHECK(store[L"BootNext"]==B({1,0})); // never overwrite another writer
     }
+}
+
+TEST(grub_rescue_config_quotes_program_files_and_boots_disk_payload) {
+    const std::wstring rescue =
+        L"C:\\Program Files\\SeedRecover\\System\\Rescue";
+    const std::string menu = seedrecover::BuildGrubRescueConfig(rescue);
+    CHECK(menu.find(
+              "search --no-floppy --file --set=root "
+              "\"/Program Files/SeedRecover/System/Rescue/vmlinuz-zjrestore\"") !=
+          std::string::npos);
+    CHECK(menu.find(
+              "linux \"/Program Files/SeedRecover/System/Rescue/vmlinuz-zjrestore\"") !=
+          std::string::npos);
+    CHECK(menu.find(
+              "initrd \"/Program Files/SeedRecover/System/Rescue/"
+              "initramfs-zjrestore.cpio.gz\"") != std::string::npos);
+    CHECK(menu.find("# SeedRecover managed grub.cfg") != std::string::npos);
+    CHECK(menu.find("zjentry=grub") != std::string::npos);
+    CHECK(menu.find("    boot\n") != std::string::npos);
+    CHECK(menu.find("insmod ") == std::string::npos);
+    CHECK(menu.find("(hd") == std::string::npos);
+
 }
 
 TEST(uefi_dedup_same_esp_only) {
@@ -2548,6 +2643,42 @@ TEST(part_script_steps) {
           joined.find("create partition primary size="));
 }
 
+// 2026-12-12 用户定稿：清空整个硬盘重新分区。纯逻辑守两件事：
+//   · Windows 会话拒绝当前系统盘/程序所在盘；PE 允许清原系统盘；
+//   · 清空脚本必须自带 select disk + clean + exit，且编号正确。
+TEST(wipe_disk_policy_and_script) {
+    DiskInfo d;
+    d.index = 2;
+    d.model = L"Test Disk";
+    d.serial = L"SN-2";
+    d.sizeBytes = 64ull << 30;
+    std::wstring why;
+    CHECK(CanWipeWholeDisk(d, false, -1, why));
+    CHECK(CanWipeWholeDisk(d, true, -1, why));
+    CHECK(!CanWipeWholeDisk(d, false, 2, why));
+    CHECK(CanWipeWholeDisk(d, true, 2, why));  // PE 里程序在 X:，不按宿主盘拒绝
+
+    PartitionInfo sys;
+    sys.isSystem = true;
+    d.parts.push_back(sys);
+    CHECK(!CanWipeWholeDisk(d, false, -1, why));
+    CHECK(CanWipeWholeDisk(d, true, -1, why));
+    d.parts.clear();
+
+    d.isUsb = true;
+    CHECK(!CanWipeWholeDisk(d, false, -1, why));
+    CHECK(!CanWipeWholeDisk(d, true, -1, why));
+    d.isUsb = false;
+    d.isRemovable = true;
+    CHECK(!CanWipeWholeDisk(d, false, -1, why));
+    d.isRemovable = false;
+
+    CHECK_EQ(BuildDiskCleanScript(7),
+             std::string("select disk 7\r\nclean\r\nexit\r\n"));
+    CHECK_EQ(BuildDiskCleanScript(0),
+             std::string("select disk 0\r\nclean\r\nexit\r\n"));
+}
+
 // ───────────────────── 启动项写后读回校验（需求 4，2026-10-27） ─────────────────
 // 用户实测：装了金山毒霸/360 一类底层拦截的机器上，bcdedit / BootNext 会"假成功"
 // ——命令返回 0、实际没落盘，重启后照旧进原系统且毫无提示。写后读回校验靠这两个
@@ -2786,6 +2917,63 @@ TEST(bcd_patch_placeholder_guids) {
     CHECK_EQ(PatchBcdBytes(tiny, from, to), 0);
 }
 
+TEST(uefi_bcd_template_binds_partition_and_physical_disk) {
+    HANDLE h = CreateFileW(L"bootfiles\\bcd\\uefi.bcd", GENERIC_READ,
+                           FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, nullptr);
+    CHECK(h != INVALID_HANDLE_VALUE);
+    LARGE_INTEGER sz{};
+    CHECK(GetFileSizeEx(h, &sz));
+    CHECK(sz.QuadPart >= 4096 && sz.QuadPart <= (1 << 20));
+    std::vector<unsigned char> tpl((size_t)sz.QuadPart);
+    DWORD got = 0;
+    CHECK(ReadFile(h, tpl.data(), (DWORD)tpl.size(), &got, nullptr));
+    CHECK_EQ(got, (DWORD)tpl.size());
+    CloseHandle(h);
+
+    unsigned char esp[16], vol[16], disk[16];
+    for (int i = 0; i < 16; ++i) {
+        esp[i] = (unsigned char)(0x10 + i);
+        vol[i] = (unsigned char)(0x40 + i);
+        disk[i] = (unsigned char)(0x80 + i);
+    }
+    auto count16 = [](const std::vector<unsigned char>& b,
+                      const unsigned char needle[16]) {
+        int n = 0;
+        for (size_t i = 0; i + 16 <= b.size(); ++i)
+            if (memcmp(b.data() + i, needle, 16) == 0) ++n;
+        return n;
+    };
+    const unsigned char esp0[16] = {0x09, 0x9e, 0x6c, 0x09, 0xfe, 0x71,
+                                    0x1a, 0x40, 0x8e, 0x0e, 0xf0, 0xbe,
+                                    0xe1, 0xd4, 0x60, 0x18};
+    const unsigned char vol0[16] = {0x2a, 0x7e, 0x15, 0x51, 0x01, 0x00,
+                                    0x11, 0x4a, 0x9e, 0x00, 0x5a, 0x17,
+                                    0x5a, 0x17, 0x5a, 0x17};
+    const unsigned char disk0[16] = {0xfe, 0x26, 0xa8, 0x30, 0x16, 0xab,
+                                     0x1f, 0x47, 0xb8, 0xbc, 0x7c, 0x8a,
+                                     0x9d, 0xe6, 0x15, 0x67};
+    CHECK_EQ(count16(tpl, esp0), 5);
+    CHECK_EQ(count16(tpl, vol0), 10);
+    CHECK_EQ(count16(tpl, disk0), 13);
+
+    std::string detail;
+    CHECK(PatchUefiBcdTemplate(tpl, esp, disk, vol, disk, detail));
+    CHECK_EQ(count16(tpl, esp0), 0);
+    CHECK_EQ(count16(tpl, vol0), 0);
+    CHECK_EQ(count16(tpl, disk0), 0);
+    CHECK_EQ(count16(tpl, esp), 5);
+    CHECK_EQ(count16(tpl, vol), 10);
+    CHECK_EQ(count16(tpl, disk), 13);
+
+    // Malformed templates must fail before any byte is changed.
+    std::vector<unsigned char> bad(128, 0x5A);
+    memcpy(bad.data() + 32, esp0, 16);
+    const std::vector<unsigned char> before = bad;
+    CHECK(!PatchUefiBcdTemplate(bad, esp, disk, vol, disk, detail));
+    CHECK(bad == before);
+}
+
 TEST(bcd_file_looks_usable) {
     // 极简 PE 没有 bcdedit：BCD 只能做文件级判定（UTF-16LE 里有 winload 即算有
     // 条目）。这里验证判定本身，不依赖真实 BCD。
@@ -2841,6 +3029,10 @@ std::wstring CryptTempPath(const wchar_t* tag) {
     GetTempPathW(MAX_PATH, dir);
     std::wstring p = dir;
     p += L"zjenc-";
+    p += std::to_wstring(GetCurrentProcessId());
+    p += L"-";
+    p += std::to_wstring(GetTickCount64());
+    p += L"-";
     p += tag;
     p += L".bin";
     return p;
@@ -3086,26 +3278,34 @@ TEST(wim_precheck_blocks_image_count_mismatch) {
     CHECK(o.reason == wim_precheck_reason::kImageCountMismatch);
 }
 
-// ── 「完整系统镜像 vs 安装源」判据（0.7/0.8 合流，2026-11-06）──────
-// ① 完整系统镜像（有 winload + config\SYSTEM）→ 通过
-TEST(system_image_kind_accepts_full_system_image) {
-    CHECK(ClassifySystemImage(true, true, true, true) == SystemImageKind::kOk);
+// ── 还原镜像分类：完整系统 / 空或数据分区 / 不可还原的残缺系统 ──────
+// 2026-12-24 学生反馈修正：空分区/数据分区镜像不是无效镜像，必须按
+// 数据分区方式还原；只有真正的安装源或残缺 Windows 系统才拒绝。
+TEST(restore_image_kind_full_system) {
+    CHECK(ClassifyRestoreImage(true, true, true, true) ==
+          RestoreImageKind::kSystem);
+    // 加密 Windows 镜像：winload 已知存在，SYSTEM 目录表查不了（fail-open 走系统路径）。
+    CHECK(ClassifyRestoreImage(true, true, false, false) ==
+          RestoreImageKind::kSystem);
+    // 查询失败一律放行到系统路径，由后续/救援层兜底。
+    CHECK(ClassifyRestoreImage(false, false, false, false) ==
+          RestoreImageKind::kSystem);
 }
-// ② 安装源镜像（install.wim/esd：有 winload、无 config\SYSTEM）→ 拒
-TEST(system_image_kind_rejects_install_source) {
-    CHECK(ClassifySystemImage(true, true, true, false) ==
-          SystemImageKind::kNotRestorable);
+TEST(restore_image_kind_empty_or_data_partition_is_allowed) {
+    // 空 NTFS 分区/纯数据分区：没有 winload，也没有 config\SYSTEM。
+    CHECK(ClassifyRestoreImage(true, false, true, false) ==
+          RestoreImageKind::kDataOrEmpty);
+    // 加密的空分区/数据分区镜像：meta 记 winload=0，SYSTEM 目录表不可查。
+    CHECK(ClassifyRestoreImage(true, false, false, false) ==
+          RestoreImageKind::kDataOrEmpty);
 }
-// ②' Vista 以前 / 没有加载器的残镜像（无 winload）→ 拒
-TEST(system_image_kind_rejects_pre_win7) {
-    CHECK(ClassifySystemImage(true, false, true, true) ==
-          SystemImageKind::kNotWin7Plus);
-    CHECK(ClassifySystemImage(true, false, true, false) ==
-          SystemImageKind::kNotWin7Plus);
-}
-// ③ 查不了目录表（加密容器 / wimlib 打开失败）→ 放行，交给救援层兜底
-TEST(system_image_kind_unknown_probe_passes) {
-    CHECK(ClassifySystemImage(false, false, false, false) == SystemImageKind::kOk);
+TEST(restore_image_kind_rejects_install_source_and_partial_system) {
+    // install.wim/esd 或残缺系统：有 winload 但缺 config\SYSTEM。
+    CHECK(ClassifyRestoreImage(true, true, true, false) ==
+          RestoreImageKind::kNotRestorable);
+    // 有注册表但没有 winload：Vista 以前或残缺 Windows 系统。
+    CHECK(ClassifyRestoreImage(true, false, true, true) ==
+          RestoreImageKind::kNotWin7Plus);
 }
 
 TEST(wim_append_space_precheck) {
@@ -3212,6 +3412,46 @@ TEST(precheck_image_path_ready) {
     CHECK(ImagePathReady(L"C:\\__zj_no_such_file__.wim"));
     // 不存在且不像镜像：不尝试打开
     CHECK(!ImagePathReady(L"C:\\__zj_no_such_file__.txt"));
+}
+
+
+
+TEST(backup_source_notice_warns_for_empty_or_data_partition) {
+    // 空分区/纯数据分区：备份仍允许，但必须能识别出来供 GUI/CLI 弹确认提醒。
+    const std::wstring base =
+        L"temp\\scratch\\backup-source-notice-" +
+        std::to_wstring(GetCurrentProcessId());
+    const std::wstring winload = base + L"\\Windows\\System32\\winload.exe";
+    const std::wstring hive = base + L"\\Windows\\System32\\config\\SYSTEM";
+    DeleteFileW(winload.c_str());
+    DeleteFileW(hive.c_str());
+    RemoveDirectoryW((base + L"\\Windows\\System32\\config").c_str());
+    RemoveDirectoryW((base + L"\\Windows\\System32").c_str());
+    RemoveDirectoryW((base + L"\\Windows").c_str());
+    RemoveDirectoryW(base.c_str());
+    CHECK(MakeDirTree(base));
+    CHECK(ClassifyBackupSourceNotice(base + L"\\") ==
+          BackupSourceNotice::kNotWindowsSystem);
+    CHECK(MakeDirTree(base + L"\\Windows\\System32\\config"));
+    auto touch = [](const std::wstring& p) {
+        HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return false;
+        CloseHandle(h);
+        return true;
+    };
+    CHECK(touch(winload));
+    CHECK(ClassifyBackupSourceNotice(base + L"/") ==
+          BackupSourceNotice::kNotWindowsSystem);
+    CHECK(touch(hive));
+    CHECK(ClassifyBackupSourceNotice(base + L"\\") ==
+          BackupSourceNotice::kWindowsSystem);
+    DeleteFileW(winload.c_str());
+    DeleteFileW(hive.c_str());
+    RemoveDirectoryW((base + L"\\Windows\\System32\\config").c_str());
+    RemoveDirectoryW((base + L"\\Windows\\System32").c_str());
+    RemoveDirectoryW((base + L"\\Windows").c_str());
+    RemoveDirectoryW(base.c_str());
 }
 
 // ───────────────── 首启清理结果标记（ok=1 / ok=0） ─────────────────
@@ -3329,6 +3569,16 @@ TEST(rescue_write_failure_removes_entry_after_old_payload_deleted) {
     CHECK(!MustRemoveBootEntryAfterFailure(/*payloadRemoved=*/false));
 }
 
+TEST(rescue_payload_missing_source_must_not_delete_old_payload) {
+    // 2026-12-12：单文件缓存内层 EXE 没有 bootfiles，旧实现先把 ESP 载荷
+    // 删掉再 CopyFileW，源缺失时 err=3，ESP 只剩残骸。门禁必须先把所有
+    // 源资产判为不可读并让调用方在删除前返回。
+    CHECK(RescueSourcesAllReadable(std::vector<bool>{true, true}));
+    CHECK(!RescueSourcesAllReadable(std::vector<bool>{true, false}));
+    CHECK(!RescueSourcesAllReadable(std::vector<bool>{false}));
+    CHECK(RescueSourcesAllReadable(std::vector<bool>{}));
+}
+
 TEST(rescue_backup_dir_name_and_legacy_cleanup_scope) {
     // 不再写新备份（ESP 寸土寸金）；`backup-*` 只作为历史遗留目录被识别并清理。
     CHECK(IsRescueBackupDirName(L"backup-pre-rewrite-20261107-203144"));
@@ -3346,6 +3596,7 @@ TEST(cleanup_cmd_requires_ok_marker) {
     CHECK_CONTAINS(cmd, "if errorlevel 1 goto :eof");
     CHECK_CONTAINS(cmd, "zj-restore-boot.exe");
     CHECK_CONTAINS(cmd, "del \"%~f0\"");
+    CHECK_CONTAINS(cmd, "set \"D=%SystemDrive%\\SeedRecover\\State\"");
     // 旧逻辑（只看文件存在）不得回归
     CHECK(cmd.find("if exist \"%ProgramData%\\SeedRecover\\boot-cleanup.done\" "
                    "goto done") == std::string::npos);

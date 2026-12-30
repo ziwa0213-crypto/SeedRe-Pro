@@ -110,7 +110,7 @@ bool BcdCreateBootsector(const std::wstring& guid, const std::wstring& desc,
     // 部署盘（幂等 = 自愈）。
     if (!BcdEntryExists(guid)) {
         // 关键：/application bootsector + path \grldr.mbr（PIT-001/002）。
-        int rc = RunProcess(
+        int rc = RunBcdTool(
             SysToolPath(L"bcdedit.exe"),
             L"/create " + guid + L" /d \"" + desc + L"\" /application bootsector",
             out);
@@ -125,18 +125,18 @@ bool BcdCreateBootsector(const std::wstring& guid, const std::wstring& desc,
     dev += L" device partition=";
     dev += driveLetter;
     dev += L":";
-    int rc = RunProcess(SysToolPath(L"bcdedit.exe"), dev, out);
+    int rc = RunBcdTool(SysToolPath(L"bcdedit.exe"), dev, out);
     log += out;
     if (rc != 0)
         return false;
     std::wstring path = L"/set " + guid + L" path \\grldr.mbr";
-    rc = RunProcess(SysToolPath(L"bcdedit.exe"), path, out);
+    rc = RunBcdTool(SysToolPath(L"bcdedit.exe"), path, out);
     log += out;
     if (rc != 0)
         return false;
     // 顺带刷新描述（旧条目可能残留旧版本文案）
     std::wstring descCmd = L"/set " + guid + L" description \"" + desc + L"\"";
-    rc = RunProcess(SysToolPath(L"bcdedit.exe"), descCmd, out);
+    rc = RunBcdTool(SysToolPath(L"bcdedit.exe"), descCmd, out);
     log += out;
     if (rc != 0)
         return false;
@@ -159,7 +159,7 @@ bool BcdCreateBootsector(const std::wstring& guid, const std::wstring& desc,
     // （check-brand 钉住 kMenuBcdDesc），所以可直接在输出里找子串。
     {
         std::string chk;
-        RunProcess(SysToolPath(L"bcdedit.exe"), L"/enum " + guid, chk);
+        RunBcdTool(SysToolPath(L"bcdedit.exe"), L"/enum " + guid, chk);
         auto hasCi = [&chk](const std::string& needle) {
             std::string low = chk;
             for (auto& c : low) c = (char)tolower((unsigned char)c);
@@ -184,7 +184,7 @@ bool BcdCreateBootsector(const std::wstring& guid, const std::wstring& desc,
 
 std::string BcdGetBootsequence(std::string& log) {
     std::string out;
-    RunProcess(SysToolPath(L"bcdedit.exe"), L"/enum {bootmgr}", out);
+    RunBcdTool(SysToolPath(L"bcdedit.exe"), L"/enum {bootmgr}", out);
     std::string v = ParseBootsequence(out);
     if (v.empty())
         log += "bootsequence readback: none\n";
@@ -253,7 +253,7 @@ bool BcdSetBootsequence(const std::wstring& guid, std::string& log) {
     // 重启进原系统，D: 还白写了契约。故必须读回确认，失败重试一次。
     for (int attempt = 1; attempt <= 2; ++attempt) {
         std::string out;
-        int rc = RunProcess(SysToolPath(L"bcdedit.exe"),
+        int rc = RunBcdTool(SysToolPath(L"bcdedit.exe"),
                             L"/bootsequence " + guid, out);
         log += "bcdedit /bootsequence rc=" + std::to_string(rc) +
                " (attempt " + std::to_string(attempt) + "): " + out;

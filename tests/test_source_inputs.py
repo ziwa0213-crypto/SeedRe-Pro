@@ -5,11 +5,11 @@ import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root / "tools"))
-from rescue_base import BASE, assemble, load_template
+from rescue_base import BASE, assemble, load_template, verify_inputs
 
 package = runpy.run_path(str(root / "tools/package-source.py"))
 shell = runpy.run_path(str(root / "tools/check-shell.py"))
-members = shell["_cpio_members"](BASE)
+members = verify_inputs()
 for name, data in members.items():
     if name.lower().endswith(".exe") or data.startswith(b"MZ") or name == shell["VERSION_MEMBER"]:
         raise SystemExit(f"Generated member in rescue source: {name}")

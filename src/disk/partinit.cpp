@@ -511,4 +511,98 @@ int ApplyPartInitPlan(const PartInitPlan& p, std::wstring& err,
     return 0;
 }
 
+int WipeWholeDisk(const DiskInfo& expected, bool pe, int programDisk,
+                  std::string& log, std::wstring& err) {
+    err.clear();
+    log += "wipe-disk: request index=" + std::to_string(expected.index) +
+           " model=" + W2U(expected.model) + " serial=" + W2U(expected.serial) +
+           " size=" + std::to_string(expected.sizeBytes) +
+           " pe=" + (pe ? "yes" : "no") + "\n";
+    std::wstring why;
+    if (!CanWipeWholeDisk(expected, pe, programDisk, why)) {
+        err = why;
+        log += "wipe-disk: refused: " + W2U(why) + "\n";
+        return 3;
+    }
+
+    const auto disks = EnumerateDisks(false);
+    const DiskInfo* cur = nullptr;
+    for (const auto& d : disks) {
+        if (d.index == expected.index) {
+            cur = &d;
+            break;
+        }
+    }
+    if (!cur) {
+        err = Tr(L"磁盘已不存在或未联机，操作已停止。");
+        log += "wipe-disk: disk disappeared\n";
+        return 2;
+    }
+    if (cur->model != expected.model || cur->serial != expected.serial ||
+        cur->sizeBytes != expected.sizeBytes ||
+        cur->locator != expected.locator) {
+        err = Tr(L"磁盘型号/序列号/容量已变化，操作已停止。");
+        log += "wipe-disk: identity changed; current model=" + W2U(cur->model) +
+               " serial=" + W2U(cur->serial) + " size=" +
+               std::to_string(cur->sizeBytes) + " locator=" +
+               W2U(cur->locator) + "\n";
+        return 2;
+    }
+    if (!CanWipeWholeDisk(*cur, pe, programDisk, why)) {
+        err = why;
+        log += "wipe-disk: refused now: " + W2U(why) + "\n";
+        return 3;
+    }
+
+    wchar_t tmp[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tmp);
+    const std::wstring scriptPath =
+        std::wstring(tmp) + L"zjwipe-" +
+        std::to_wstring(GetCurrentProcessId()) + L".txt";
+    const std::string script = BuildDiskCleanScript(expected.index);
+    if (!WriteAsciiFile(scriptPath, script)) {
+        err = Tr(L"无法写入清空脚本（临时目录不可写）。");
+        log += "wipe-disk: cannot write script\n";
+        return 1;
+    }
+    log += "wipe-disk: diskpart script:\n" + script;
+    std::string out;
+    const int rc = RunProcess(SysToolPath(L"diskpart.exe"),
+                              L"/s \"" + scriptPath + L"\"", out);
+    DeleteFileW(scriptPath.c_str());
+    log += "wipe-disk: diskpart rc=" + std::to_string(rc) + "\n" + out;
+    if (rc != 0) {
+        err = Tr(L"清空磁盘失败（diskpart 返回错误）。请打开日志查看详情。");
+        return 1;
+    }
+
+    // diskpart 返回后卷/分区有时要过一会儿才消失；最多等 5 秒再判定。
+    for (int i = 0; i < 20; ++i) {
+        const auto empty = FindEmptyDisks();
+        for (const auto& e : empty) {
+            if (e.index == expected.index) {
+                log += "wipe-disk: verified empty (raw=" +
+                       std::string(e.initialized ? "no" : "yes") + ")\n";
+                return 0;
+            }
+        }
+        Sleep(250);
+    }
+    const auto after = EnumerateDisks(false);
+    for (const auto& d : after) {
+        if (d.index != expected.index) continue;
+        if (d.parts.empty()) {
+            log += "wipe-disk: verified no partitions\n";
+            return 0;
+        }
+        err = Tr(L"清空后仍检测到分区，操作未完成。请打开日志查看详情。");
+        log += "wipe-disk: still has " + std::to_string(d.parts.size()) +
+               " partition(s)\n";
+        return 4;
+    }
+    err = Tr(L"清空后磁盘未重新出现，操作结果未知；请打开日志查看详情。");
+    log += "wipe-disk: disk not found after clean\n";
+    return 4;
+}
+
 }  // namespace seedrecover

@@ -14,6 +14,7 @@
 
 #include "common/crypt.h"
 #include "wim/wim.h"
+#include "wim/wim_precheck.h"
 
 namespace seedrecover {
 
@@ -41,6 +42,9 @@ int ImageHasWinload(const std::wstring& path, int index, bool* exists);
 // 只读元数据目录表，不看文件名。返回 0=查询成功（*exists 有效）；
 // 非 0=无法判定（加密容器等），调用方按"不阻断"处理。
 int ImageHasSystemHive(const std::wstring& path, int index, bool* exists);
+// 综合上面两项给还原镜像分类：完整系统 / 空或数据分区 / 安装源或残缺系统。
+// GUI 确认框与 StageRestore 共用同一判据，避免两边对同一镜像结论不一致。
+RestoreImageKind ClassifyImageForRestore(const std::wstring& path, int index);
 
 // ── 明文解析（只有解压/校验/extract 才需要）──
 // 非加密 → 原样返回（*temp=false）；

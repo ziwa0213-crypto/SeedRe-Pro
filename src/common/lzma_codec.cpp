@@ -19,8 +19,11 @@ bool Compress(const std::vector<unsigned char>& src, std::vector<unsigned char>&
         dst.resize(src.size()-1);
         SizeT size = dst.size()-LZMA_PROPS_SIZE, propsSize = LZMA_PROPS_SIZE;
         CLzmaEncProps props; LzmaEncProps_Init(&props);
-        props.level = 6; props.dictSize = kDictionary; props.reduceSize = src.size();
-        props.lc = 3; props.lp = 0; props.pb = 2; props.numThreads = 1;
+        // Portable delivery has a hard 50,000,000-byte ceiling.  Level 9 with
+        // the existing 8 MiB dictionary keeps x86 memory bounded while
+        // reclaiming enough bytes from the large EXE payloads to stay below it.
+        props.level = 9; props.dictSize = kDictionary; props.reduceSize = src.size();
+        props.lc = 4; props.lp = 0; props.pb = 2; props.numThreads = 1;
         const auto result = LzmaEncode(dst.data()+LZMA_PROPS_SIZE, &size,
             src.data(), src.size(), &props, dst.data(), &propsSize, 1,
             nullptr, &kAllocator, &kAllocator);

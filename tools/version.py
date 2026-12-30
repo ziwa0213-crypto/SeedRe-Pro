@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """本地单文件版。内部构建号供载荷和还原协议使用，各版的显示名称独立。
 正式版使用 v上游版本-修订号，懒人版不展示版本。新上游的初次修订号为 1。
---bump 仅在准备新构建时调用；重编译同一份源码请直接运行 build-wizard.ps1。
+--bump 仅在准备新构建时调用；重编译同一份源码请直接运行 tools/build-linux.sh。
 """
 from __future__ import annotations
 
@@ -76,6 +76,20 @@ def write_macros(m: dict, path: Path = VERSION_H) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
+def bump_macros(m: dict) -> dict:
+    """构建号 +1；构建号超过 99 时进位到批次号（PATCH+1, BUILD=0, RC=0）。"""
+    out = dict(m)
+    build = int(out["SEEDRECOVER_BUILD"])
+    if build >= 99:
+        out["SEEDRECOVER_PATCH"] = int(out["SEEDRECOVER_PATCH"]) + 1
+        out["SEEDRECOVER_BUILD"] = 0
+        out["SEEDRECOVER_RC"] = 0
+    else:
+        out["SEEDRECOVER_BUILD"] = build + 1
+    out["SEEDRECOVER_REVISION"] += 1
+    return out
+
+
 def check(m: dict) -> list[str]:
     d = derive(m)
     bad = []
@@ -90,8 +104,8 @@ def check(m: dict) -> list[str]:
         bad.append("SEEDRECOVER_DISPLAY=%r != %r"
                    % (m["SEEDRECOVER_DISPLAY"], d["display"]))
     build = int(m["SEEDRECOVER_BUILD"])
-    if build > 9999:
-        bad.append("构建号必须在 0..9999（属性页四段与日志可读）")
+    if not 0 <= build <= 99:
+        bad.append("构建号必须在 0..99，超过 99 用 --bump 进位")
     rc = int(m.get("SEEDRECOVER_RC", 0))
     if rc > 99:
         bad.append("RC 号必须在 0..99")
@@ -106,7 +120,7 @@ def main() -> None:
     ap.add_argument("--release", action="store_true",
                     help="清除历史 RC 标记，保留当前显示规则")
     ap.add_argument("--rc", type=int, metavar="N",
-                    help="设置对外 RC 显示号（0 = 正式显示）")
+                    help="兼容旧脚本，仅记录内部 RC 字段，不改界面版号")
     ap.add_argument("--patch", type=int, metavar="N",
                     help="开新批次：PATCH=N、BUILD=0、RC=0")
     ap.add_argument("--display", action="store_true", help="打印界面显示串")
@@ -149,8 +163,7 @@ def main() -> None:
         print(derive(m)["filename"])
         return
     if a.bump:
-        m["SEEDRECOVER_REVISION"] += 1
-        m["SEEDRECOVER_BUILD"] = int(m["SEEDRECOVER_BUILD"]) + 1
+        m = bump_macros(m)
         write_macros(m)
         print(derive(m)["filename"])
         return

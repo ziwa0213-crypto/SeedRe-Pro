@@ -109,6 +109,10 @@ struct RestoreRequest {
     // 就地还原：把旧系统整体移到 <目标>:\~old 再解压新系统（PIT-216，用户 2026-11-03）。
     // 与"格式化"互斥；需要约 1.5 倍空闲空间；之后可用「返回旧系统」回退。
     bool preserveOld = false;
+    // 2026-12-12 用户定稿：目标分区没有旧系统时的中间按钮「直接恢复系统」。
+    // 只用于就地/PE 路径：不格式化、不清空目录，直接把镜像覆盖到现有文件系统。
+    // 与 preserveOld 互斥；formatTarget 必须为 false。CLI 不暴露此模式。
+    bool overlayTarget = false;
     // B 引擎：Linux 侧 "format"（默认，mkntfs）或 "keep"（保留文件系统、清空内容）。
     std::string targetMode = "format";
     // 非空 = 还原后把计算机名改成它（离线改 SYSTEM 库；B 引擎交给首启助手）。
@@ -261,7 +265,6 @@ bool ImageNeedsLocalCopy(const std::wstring& image);
 int CopyImageToLocalDir(const std::wstring& src, const std::wstring& destDir,
                         ProgressFn progress, std::wstring* out,
                         std::string* err);
-
 // 目标根是否具备「返回旧系统」的条件（纯只读探测，不写任何东西）。
 // 供 GUI/CLI 决定按钮态与确认框文案；与 StageReturnOld 内部同一判据，不会漂移。
 bool DetectReturnOldCapability(const PartitionInfo& target, bool* hasOldTree,

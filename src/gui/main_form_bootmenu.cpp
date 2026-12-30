@@ -150,6 +150,7 @@ void CMainForm::ApplyBootMenuStatus(
     std::unique_ptr<seedrecover::BootMenuUiSnapshot> snap(snapshot);
     if (!snap) return;
     m_bootUi = *snap;
+    if (!m_bootUi.installed) m_hotkeyName.clear();
     RefreshBootMenuBtn();
     if (!m_busy) UpdateMainAction();
 }
@@ -268,9 +269,8 @@ void CMainForm::ToggleBootMenu() {
         // 先复制到本地固定盘，再写契约、装启动项。
         if (!PrepareRestorePlacement(part, /*staged=*/true))
             return;
-        // ⚠️ CConfirmDlg 的正文只显示**最多 3 行**、且是**单行标签**（PIT-039），
-        // 超长/超行会被静默裁掉（行宽预算 376px/fs13 ≈ 28 全角字）—— 刻意压成
-        // 3 行短句：第 1 行 = 用法（按引导链分措辞：BIOS 是 bootmgr 启动菜单 /
+        // CConfirmDlg 会按正文宽度换行并动态加高（当前上限 12 行）；前 3 句保持
+        // 简短：第 1 行 = 用法（按引导链分措辞：BIOS 是 bootmgr 启动菜单 /
         // UEFI 是固件启动项，键名按品牌/机型识别（bioskey），识别不到用中性
         // 「快捷启动键」——不能写"BIOS菜单"会把用户误导进 BIOS 设置，也不能
         // 写死 F12（HP 是 F9，2026-10-18 客户反馈）；第 2 行只显示文件名（路径
@@ -338,6 +338,8 @@ void CMainForm::ToggleBootMenu() {
         } else {
             full += Tr(L"\n先检查镜像能否直接还原\n不行会提示改用「解压并安装」（占 C 盘空间）");
         }
+        if (!m_placementNote.empty())
+            full += L"\n" + m_placementNote;
         m_scanThenSwap = false;
         const int pick = CConfirmDlg::Ask3(
             m_hWnd, Tr(L"安装到启动"), full, Tr(L"扫描后安装"), Tr(L"解压并安装"),
@@ -830,6 +832,8 @@ void CMainForm::RunToolCommand(int cmd, POINT pt) {
         CheckPendingTaskFlow();
     } else if (cmd == 25) {
         CheckForUpdatesManual();
+    } else if (cmd == 27) {
+        ManagePluginsFlow();
     } else if (cmd == 14) {
         const auto folders = ScanRecoveryArchiveFolders();
         if (folders.empty()) {
@@ -887,6 +891,10 @@ void CMainForm::RunToolCommand(int cmd, POINT pt) {
         StartConsolidateBootMenu();
     } else if (cmd == 16) {
         StrongSelfDeleteFlow();
+    } else if (cmd == 28) {
+        // 26 is the partition refresh button. Only the cleanup group owns disk erasure.
+        if (m_flow.page != wizard::Page::Group || m_flow.group != 5) return;
+        StartWipeWholeDiskFlow();
     } else if (cmd == 21) {
         if (!m_bootUi.valid || !m_bootUi.hasOldSystems) return;
         DeleteBackupSystemFlow();
@@ -899,7 +907,7 @@ void CMainForm::RunToolCommand(int cmd, POINT pt) {
         ClearBootMenuEntry();
     } else if (cmd == 4) {
         StartVerifyImage();
-    } else if (cmd == 11 || cmd==26) {
+    } else if (cmd == 11 || cmd == 26) {
         // M12：显式开关 —— 打开后才枚举 USB 设备；关闭时恢复默认（隐藏）。
         // 2026-12-02：枚举可能被慢 USB 盘卡数秒，改到后台；代次号确保只有
         // 最后一次开关的结果能填下拉，晚到的旧结果直接丢弃。
@@ -1044,6 +1052,9 @@ void CMainForm::ShowHotkeyMenu(const POINT& pt) {
 // 纯 UI：能力查询已在 worker 完成，这里只弹菜单并把选择交给下一段 worker。
 void CMainForm::OpenHotkeyMenu(const POINT& pt, int bootNum, int current) {
     if (m_busy) return;
+    m_hotkeyName = current >= 0 && current < UefiHotkeyChoiceCount()
+        ? UefiHotkeyChoiceName(current) : L"";
+    UpdateMainAction();
     HMENU hMenu = ::CreatePopupMenu();
     if (!hMenu) return;
     std::vector<MenuDrawItem*> items;
@@ -1137,6 +1148,8 @@ void CMainForm::ApplyHotkeyChoice(int bootNum, int keyIndex) {
                         return;
                     }
                     LogInfo("GUI hotkey removed: " + res->log);
+                    m_hotkeyName.clear();
+                    UpdateMainAction();
                     SetStatus(Tr(L"已取消开机热键"));
                     MessageBoxW(m_hWnd, Tr(L"已取消开机热键。"),
                                 Tr(L"设置开机热键"), MB_OK | MB_ICONINFORMATION);
@@ -1164,6 +1177,8 @@ void CMainForm::ApplyHotkeyChoice(int bootNum, int keyIndex) {
                     return;
                 }
                 LogInfo("GUI hotkey set: " + res->log);
+                m_hotkeyName = keyName;
+                UpdateMainAction();
                 SetStatus(Tr(L"已设置开机热键：") + keyName);
                 MessageBoxW(m_hWnd,
                             (Tr(L"已设置开机热键：") + keyName + L"\n\n" +

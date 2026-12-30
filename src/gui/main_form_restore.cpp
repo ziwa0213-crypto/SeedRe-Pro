@@ -127,7 +127,7 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
 
     const wchar_t tgt = part.letter.empty() ? 0 : part.letter[0];
     const std::wstring exeDir = ExeDir();
-    // 单文件（便携）版：真身被解包到 %LOCALAPPDATA%\SeedRecover\app，那不是用户
+    // 单文件（便携）版：真身被解包到 <产品根>\Runtime\app，那不是用户
     // 眼里的"软件所在文件夹"。用户 2026-11-09 规格：单文件运行时**就直接放在
     // 单文件旁边**，不再建 images 子目录。
     const bool portable = seedrecover::IsPortableRuntime();
@@ -154,7 +154,7 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
 
     // ③ 软件自身在系统盘/目标盘上 → 复制到别的固定盘（需求 3）。
     //    放在确认框之前判定、worker 里执行（SettleHome(force)）。
-    //    单文件版不搬：%LOCALAPPDATA% 里只是解包出来的临时副本，用户真正的"软件"
+    //    单文件版不搬：<产品根>\Runtime\app 只是可再生的运行副本，用户真正的"软件"
     //    是那个单文件本身（用户在管，随时能再解包）；搬它只会留下一坨垃圾。
     wchar_t exRoot[4] = {homeDir.size() > 1 ? homeDir[0] : L'\0', L':', L'\\', 0};
     // 评审 R7（2026-11-10）：就地还原（staged=false）只格式化**目标分区**，系统盘
@@ -174,7 +174,7 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
         }
     } else if (portable) {
         LogInfo("placement: portable single-file run -> skip self settle "
-                "(extracted copy under LOCALAPPDATA is disposable)");
+                "(renewable Runtime/app copy is disposable)");
     }
 
     // ② 镜像在光盘/U盘/网络（重启后读不到）或目标盘（会被一起清掉）上 → 复制。
@@ -183,12 +183,13 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
         return true;
     std::wstring dir;
     {
-        const bool exeFixed =
-            homeDir.size() > 1 && GetDriveTypeW(exRoot) == DRIVE_FIXED;
-        const bool exeSafe = exeFixed && !exeOnSys && !exeOnTgt;
-        if (exeSafe)
-            // 安装版 → <软件目录>\images；单文件版 → 直接放单文件所在目录。
-            dir = portable ? homeDir : homeDir + L"\\images";
+        const std::wstring root = ProductRootDir();
+        const bool rootFixed = root.size() > 1 &&
+            GetDriveTypeW((std::wstring(1, root[0]) + L":\\").c_str()) ==
+                DRIVE_FIXED;
+        const bool rootSafe = rootFixed && !PathOnDrive(root, tgt);
+        if (rootSafe)
+            dir = root + L"\\Images";
         else {
             const std::wstring dd = FindDataDrive(tgt);
             if (!dd.empty())
@@ -205,6 +206,17 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
         SetStatus(Tr(L"已中止：没有可存放镜像的本地盘"));
         return false;
     }
+    unsigned long long imageBytes = 0;
+    unsigned long long availableBytes = 0;
+    std::string spaceError;
+    if (!CheckImageCopyLocalSpace(m_wimPath, dir, &imageBytes,
+                                  &availableBytes, spaceError)) {
+        LogError("placement: image-copy preflight failed: " + spaceError);
+        MessageBoxW(m_hWnd, U2W(spaceError).c_str(), Tr(L"无法继续"),
+                    MB_OK | MB_ICONERROR);
+        SetStatus(Tr(L"已中止：镜像暂存预检未通过"));
+        return false;
+    }
     if (!IsSilent()) {
         std::wstring why;
         if (imgNeeds) {
@@ -219,6 +231,13 @@ bool CMainForm::PrepareRestorePlacement(const PartitionInfo& part,
         }
         m_placementNote += (m_placementNote.empty() ? L"" : L"\n") + why +
             L"\n" + Tr(L"确认后先复制镜像，不覆盖已有文件：") + dir;
+        wchar_t sizes[192];
+        swprintf(sizes, 192,
+            Tr(L"镜像约 %.2f GB；该盘至少需要 %.2f GB（含 0.50 GB 安全余量），当前可用约 %.2f GB。"),
+            imageBytes / 1073741824.0,
+            (imageBytes + kImageCopySafetyMarginBytes) / 1073741824.0,
+            availableBytes / 1073741824.0);
+        m_placementNote += L"\n" + std::wstring(sizes);
     } else {
         LogInfo("placement: silent mode -> copy image without asking");
     }
@@ -247,6 +266,7 @@ void CMainForm::StartRestore() {
                          m_partStyles[m_selPart] == PartitionStyle::GPT;
     m_restoreUniversal = IsUniversalChecked();
     m_restoreSilent = IsSilent();
+    m_overlayInstall = false;
     m_workerDest.clear();  // Preflight/restore never owns an old backup .tmp path.
     const auto image = m_wimPath;
     const int index = m_selImageIndex;
@@ -287,15 +307,22 @@ void CMainForm::StartRestore() {
             }
             const auto health = CheckDiskHealth((int)m_restoreTarget.diskIndex);
             if (!health.empty()) m_restoreWarnings += L"\n" + U2W(health);
+            const RestoreImageKind imageKind = ClassifyImageForRestore(image, index);
+            m_restoreDataImage = imageKind == RestoreImageKind::kDataOrEmpty;
+            LogInfo(std::string("restore: image kind=") +
+                    (m_restoreDataImage ? "data/empty" : "system-or-other"));
             std::string why;
             m_confirmNeedReboot = !CanRestoreInPlace(m_restoreTarget, why);
-            RestoreRequest req;
-            req.image = image; req.index = index; req.keepOld = false;
-            req.universal = m_restoreUniversal; req.driverDir = m_restoreDrivers;
-            m_restoreEstimate = std::make_unique<RestorePreparationEstimate>();
-            if (!QueryRestorePreparation(req, m_restoreTarget, *m_restoreEstimate))
-                m_restoreEstimate.reset();
-            if (probeImageOs) {
+            m_restoreEstimate.reset();
+            if (!m_restoreDataImage) {
+                RestoreRequest req;
+                req.image = image; req.index = index; req.keepOld = false;
+                req.universal = m_restoreUniversal; req.driverDir = m_restoreDrivers;
+                m_restoreEstimate = std::make_unique<RestorePreparationEstimate>();
+                if (!QueryRestorePreparation(req, m_restoreTarget, *m_restoreEstimate))
+                    m_restoreEstimate.reset();
+            }
+            if (probeImageOs && !m_restoreDataImage) {
                 int major = 0, minor = 0;
                 bool is64 = false;
                 std::wstring probeErr;
@@ -343,13 +370,39 @@ void CMainForm::ContinueRestore() {
     m_computerName.clear();
     m_allowBootMismatch = false;
     m_reusePrepared = false;
+    m_overlayInstall = false;
     // 需求 2/3（用户 2026-11-09）：先判定这条链路是否要重启进救援层（后续文案、
     // 引导不匹配判断、镜像复制询问都依赖它）。复用 ops 层同一个函数，不另写一套。
     const bool needReboot = m_confirmNeedReboot;
+    const bool dataImage = m_restoreDataImage;
+    if (dataImage) m_restoreSilent = false;  // Never silently format a data volume.
+    // 空分区/数据分区镜像只能在目标分区未被占用时就地还原；运行中的系统盘或
+    // 被占用的目标分区不能走系统 swap/重启链（数据镜像没有 winload 可交换）。
+    if (dataImage) {
+        if (universal) {
+            SetStatus(Tr(L"异机还原仅适用于 Windows 系统镜像"));
+            MessageBoxW(m_hWnd,
+                        Tr(L"异机还原仅适用于 Windows 系统镜像；空分区或数据分区镜像请直接就地还原。"),
+                        Tr(L"异机还原"), MB_OK | MB_ICONWARNING);
+            return;
+        }
+        if (needReboot) {
+            LogWarn("GUI data-image restore refused: target busy or running system disk");
+            SetStatus(Tr(L"数据分区镜像需要就地还原，目标分区当前不可用"));
+            MessageBoxW(m_hWnd,
+                        Tr(L"这是空分区或数据分区镜像，不是 Windows 系统镜像。\n"
+                           L"目标分区正在使用或当前是运行中的系统盘；\n"
+                           L"数据分区镜像只能在目标分区未被占用时还原\n"
+                           L"（请在 PE 中操作，或关闭占用目标分区的程序后重试）。"),
+                        Tr(L"无法还原分区镜像"), MB_OK | MB_ICONWARNING);
+            return;
+        }
+    }
     // 32 位 Windows 7 + GPT：先于复制镜像/写任务提示；用户点「仍然继续还原」
     // 才进入后面的常规确认，取消则本次不还原（目标未被改动）。
-    if (!AskWin7X86GptWarning(m_restoreImageWin7X86, m_restoreTargetGpt,
-                              m_restoreSilent)) {
+    if (!dataImage && !AskWin7X86GptWarning(m_restoreImageWin7X86,
+                                             m_restoreTargetGpt,
+                                             m_restoreSilent)) {
         LogInfo("restore cancelled at 32-bit Win7 GPT warning");
         return;
     }
@@ -359,30 +412,35 @@ void CMainForm::ContinueRestore() {
         return;
     // 非静默模式：需重启时弹三选（取消/先解压再重启/重启后清空还原）；就地还原仍二选。
     // 静默模式：不弹框，直接暂存并重启（静默默认 = 先解压再重启 / keepOld=false）。
-    if (!m_restoreSilent) {
+    if (dataImage || !m_restoreSilent) {
         // 提示文案必须与**真实行为**一致（PIT-072）：PE 里 / 还原到非系统盘走的是
         // "就地还原、不重启"，以前这里一律写"重启后清空还原"，用户 2026-09-21 在 PE 里
         // 实测被误导。判断复用 ops 层同一个函数（CanRestoreInPlace），两边不漂移。
         const std::wstring logNote = RestoreLogNote(part);
-        const bool sessionUefi = IsUefiBootSession();
-        const bool targetGpt = m_restoreTargetGpt;
-        const std::wstring bootNote = RestoreBootModeNote(sessionUefi, targetGpt);
-        // 引导方式不匹配（仅暂存路径依赖重启后的引导方式）：用户 2026-11-09
-        // 定案 —— 不再硬拒绝，改为警告 + "我确认，仍要继续"（默认取消）。
-        if (needReboot && !bootNote.empty())
-            m_restoreWarnings += std::wstring(L"\n") + Tr(L"引导方式不一致：重启后可能无法进入恢复环境；选择执行表示确认该风险。");
-        if (needReboot) {
-            if (!AskRebootRestoreConfirm(part, universal, bootNote)) return;
-            m_allowBootMismatch = !bootNote.empty();
+        if (dataImage) {
+            if (!AskInPlaceDataRestoreConfirm(part, logNote)) return;
         } else {
-            if (!AskInPlaceRestoreConfirm(part, logNote, bootNote)) return;
+            const bool sessionUefi = IsUefiBootSession();
+            const bool targetGpt = m_restoreTargetGpt;
+            const std::wstring bootNote = RestoreBootModeNote(sessionUefi, targetGpt);
+            // 引导方式不匹配（仅暂存路径依赖重启后的引导方式）：用户 2026-11-09
+            // 定案 —— 不再硬拒绝，改为警告 + "我确认，仍要继续"（默认取消）。
+            if (needReboot && !bootNote.empty())
+                m_restoreWarnings += std::wstring(L"\n") + Tr(L"引导方式不一致：重启后可能无法进入恢复环境；选择执行表示确认该风险。");
+            if (needReboot) {
+                if (!AskRebootRestoreConfirm(part, universal, bootNote)) return;
+                m_allowBootMismatch = !bootNote.empty();
+            } else {
+                if (!AskInPlaceRestoreConfirm(part, logNote, bootNote)) return;
+            }
         }
     }
     // （日志落点的提示已**合并进上面的确认框**，不再单独弹窗 —— 用户 2026-09-23
     //   反馈连续两个提示框很烦。这里只留一行日志备查。）
     m_busy = true;
     UpdateMainAction();
-    SetStatus(Tr(L"正在校验镜像并暂存还原任务..."));
+    SetStatus(dataImage ? Tr(L"正在校验镜像并还原分区...")
+                        : Tr(L"正在校验镜像并暂存还原任务..."));
     SetProgress(0);
     m_start = std::chrono::steady_clock::now();
     SetTimer(m_hWnd, 1, 1000, nullptr);
@@ -415,19 +473,19 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
     // 与以前完全一样（不追加提示）。默认回车落在「取消」（安全项）。
     bool spaceShort = false;
     std::wstring confirm = WizardView().details(m_flow.task) +
-        L"\n" + Tr(L"“先解压再重启”会先准备新系统，可选择保留旧系统。") +
-        L"\n" + Tr(L"“重启后清空恢复”会清空目标分区，无法返回原系统。");
+        L"\n" + Tr(L"推荐“系统留旧装新”：先解压，再重启交换。") +
+        L"\n" + Tr(L"“清洁恢复系统”：重启后清空目标再解压；不可回退。");
     if (seedrecover::ImageIsEncrypted(m_wimPath))
-        confirm += L"\n" + std::wstring(Tr(L"加密镜像：重启后清空还原需要输入密码"));
+        confirm += L"\n" + std::wstring(Tr(L"加密镜像：清洁恢复系统需要输入密码"));
     else
-        confirm += L"\n" + std::wstring(Tr(L"EFS 或特殊重解析点镜像请选择“先解压再重启”。"));
-    // 2026-10-30：异机还原只能在 Windows 侧注入驱动 → 「重启后清空还原」
+        confirm += L"\n" + std::wstring(Tr(L"EFS 或特殊重解析点镜像请选择“系统留旧装新”。"));
+    // 2026-10-30：异机还原只能在 Windows 侧注入驱动 → 「清洁恢复系统」
     // （B 引擎）直接置灰并说明，不再让用户点完再弹"请去 PE"。
     if (universal) {
         confirm += L"\n";
         confirm +=
                Tr(L"异机还原需要在 Windows 侧注入启动驱动：\n"
-                  L"只能选「先解压再重启」（不需要 PE）");
+                  L"只能选「系统留旧装新」（不需要 PE）");
     }
     // PIT-211：机器名 = W<大版本><厂家><YYMMDDHHMMSS>
     const std::wstring newName = MakeRestoreComputerName(part);
@@ -436,12 +494,18 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
     opt.formatSwap = false;
     opt.showFormatBlock = true;
     opt.formatBlock = true;
+    opt.formatBlockLabel = Tr(L"先格式化目标分区（仅对“清洁恢复系统”有效）");
     opt.showRename = true;
     opt.rename = true;  // 用户 2026-11-14：默认勾选，可取消
     opt.renameLabel = Tr(L"恢复后修改电脑名称为 ") + newName;
     opt.showPreserveOld = true;
     const bool targetHasOld = !part.letter.empty() &&
         GetFileAttributesW((part.letter + L":\\~old").c_str()) != INVALID_FILE_ATTRIBUTES;
+    // 保留原向导的默认取消。已有 ~OLD 时固定保留选项并禁用格式勾选。
+    opt.formatBlock = !targetHasOld;
+    opt.showFormatBlock = !targetHasOld && !universal;
+    opt.formatBlockEnabled = !universal && !targetHasOld;
+    // Default to Cancel until the operator chooses a restore method.
     // 2026-12-09 用户定稿：旧系统只保留一个。目标已有 ~OLD 时不再提供
     // “保留以前的旧系统/丢弃当前系统”的二选一；当前系统固定作为唯一旧系统，
     // 以前的 ~OLD 在用户明确确认后删除。没有 ~OLD 时沿用原勾选语义。
@@ -449,7 +513,7 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
     opt.preserveOldEnabled = !targetHasOld;
     opt.preserveOldLabel = targetHasOld
         ? Tr(L"保留本次操作前的系统（只保留一个旧系统）")
-        : Tr(L"保留旧系统（勾选后可返回旧系统）");
+        : Tr(L"保留旧系统供返回（仅对“系统留旧装新”有效）");
     if (targetHasOld) {
         opt.preserveOldHighlight = Tr(L"只保留一个旧系统");
     }
@@ -476,6 +540,12 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
     }
     opt.reuseLabel = Tr(L"复用已有解压系统（不勾选则重新解压）");
     if (!m_restoreEstimate) pe.availability.freshEnough = true;
+    if (spaceShort) {
+        // A 引擎空间不足：保留旧系统不可用；目标已有 ~OLD 时保留勾选仍固定
+        // 显示为选中/禁用，但不能把默认按钮指到禁用的中间键。
+        opt.preserveOldEnabled = false;
+        if (!targetHasOld) opt.preserveOld = false;
+    }
     opt.preparationCheck = [base, pe, newName](const ConfirmOptions& options) mutable {
         base.keepOld = options.preserveOld;
         base.computerName = options.rename ? newName : std::wstring();
@@ -493,12 +563,12 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
         confirm += L"\n" + std::wstring(Tr(
             L"目标分区已有以前保留的旧系统（~OLD）：\n"
             L"继续还原将删除它，只保留本次操作前的系统作为唯一旧系统；\n"
-            L"“重启后清空还原”会清空目标分区（含 ~OLD），且不保留本次操作前的系统。"));
+            L"“清洁恢复系统”会清空目标分区（含 ~OLD），且不保留本次操作前的系统。"));
     }
     int r = CConfirmDlg::Ask3(
         m_hWnd, m_flow.task==wizard::Task::Install ? Tr(L"确认重装 Windows") : Tr(L"确认恢复"), confirm, Tr(L"取消"),
-        Tr(L"先解压再重启"),
-        Tr(L"重启后清空还原"), /*defaultIdx=*/0,
+        Tr(L"系统留旧装新"),
+        Tr(L"清洁恢复系统"), /*defaultIdx=*/0,
         /*midDisabled=*/spaceShort, /*escIdx=*/0,
         /*centerTitle=*/false, /*rightDisabled=*/universal,
         &opt);
@@ -508,8 +578,8 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
         // 也不能静默删除；必须由用户明确同意。默认/ESC 都落在“取消”。
         const std::wstring oldMsg = r == 2
             ? Tr(L"目标分区已有以前保留的旧系统（~OLD）。\n\n"
-                 L"“重启后清空还原”会删除它，并且不会保留本次操作前的系统。\n"
-                 L"如需保留本次操作前的系统，请取消后改选“先解压再重启”。\n\n"
+                 L"“清洁恢复系统”会删除它，并且不会保留本次操作前的系统。\n"
+                 L"如需保留本次操作前的系统，请取消后改选“系统留旧装新”。\n\n"
                  L"是否继续？")
             : Tr(L"目标分区已有以前保留的旧系统（~OLD）。\n\n"
                  L"继续还原会删除它；本次操作前的系统将成为唯一的旧系统，"
@@ -531,27 +601,53 @@ bool CMainForm::AskRebootRestoreConfirm(const PartitionInfo& part,
         // 双保险（按钮已禁用，正常走不到这里）
         MessageBoxW(m_hWnd,
                     Tr(L"异机还原需要在 Windows 侧注入启动驱动，"
-                       L"只能选「先解压再重启」——不需要进 PE。"),
+                       L"只能选「系统留旧装新」——不需要进 PE。"),
                     Tr(L"异机还原"), MB_OK | MB_ICONWARNING);
         return false;
     }
-    if (r == 1) {        // 先解压再重启：A 引擎 swap + keepOld
+    if (r == 1) {        // 系统留旧装新：A 引擎 swap + keepOld
         m_restoreEngine  = "swap";
         m_restoreKeepOld = opt.preserveOld;
-    } else {             // 重启后清空还原：B 引擎 block，内容全丢
+    } else {             // 清洁恢复系统：B 引擎 block，内容全丢
         m_restoreEngine  = "block";
         m_restoreKeepOld = false;
     }
     return true;
 }
 
-// 就地还原的二选确认。返回 false = 用户取消。
+// 就地还原的三选确认。返回 false = 用户取消。
+// 2026-12-12 用户定稿：
+//   有旧系统：系统留旧装新（移到 ~old，可返回）/ 清洁恢复系统（格式化）；
+//   没有旧系统：直接恢复系统（不格式化、不删除现有文件）/ 清洁恢复系统。
 bool CMainForm::AskInPlaceRestoreConfirm(const PartitionInfo& part,
                                          const std::wstring& logNote,
                                          const std::wstring& bootNote) {
-    std::wstring confirm = WizardView().details(m_flow.task) + L"\n" +
-        Tr(L"目标分区的数据将被清空。勾选“保留旧系统”后可回退。") + L"\n" +
-        Tr(L"现在会直接写入所选分区，完成后需自行重启进入新系统。") + logNote;
+    const DWORD winAttr = part.letter.empty()
+        ? INVALID_FILE_ATTRIBUTES
+        : GetFileAttributesW((part.letter + L":\\Windows").c_str());
+    const bool hasOldSystem =
+        winAttr != INVALID_FILE_ATTRIBUTES && (winAttr & FILE_ATTRIBUTE_DIRECTORY);
+    const bool targetNtfs = _wcsicmp(part.fs.c_str(), L"NTFS") == 0;
+    const bool spaceOk2 = m_restoreEstimate &&
+                          m_restoreEstimate->availability.freshEnough;
+    std::wstring confirm = WizardView().details(m_flow.task) + L"\n";
+    if (hasOldSystem) {
+        confirm += std::wstring(Tr(L"系统留旧装新：先把当前系统移到 ~old，")) + L"\n";
+        confirm += std::wstring(Tr(L"再解压新系统；之后可返回旧系统。")) + L"\n";
+    } else {
+        confirm += std::wstring(Tr(L"直接恢复系统：不格式化、不删除现有文件，")) + L"\n";
+        confirm += std::wstring(Tr(L"镜像中的文件会覆盖同名文件。")) + L"\n";
+        if (!targetNtfs)
+            confirm += std::wstring(Tr(L"目标分区不是 NTFS，不能直接覆盖安装；只能选择“清洁恢复系统”。")) + L"\n";
+    }
+    confirm += std::wstring(Tr(L"清洁恢复系统：先格式化目标分区，再解压新系统；")) + L"\n";
+    confirm += std::wstring(Tr(L"不保留当前系统。")) + L"\n";
+    confirm += std::wstring(Tr(L"立即就地还原，不需要重启；进入新系统需另行重启。"));
+    confirm += logNote;
+    if (hasOldSystem && !spaceOk2) {
+        confirm += L"\n";
+        confirm += Tr(L"保留旧系统所需空间不足，只能选择“清洁恢复系统”。");
+    }
     if (!bootNote.empty()) {
         confirm += L"\n";
         confirm += bootNote;
@@ -560,44 +656,103 @@ bool CMainForm::AskInPlaceRestoreConfirm(const PartitionInfo& part,
     if (!m_placementNote.empty()) confirm += L"\n" + m_placementNote;
     const std::wstring newName2 = MakeRestoreComputerName(part);
     ConfirmOptions opt2;
-    // PIT-214（用户 2026-11-03）：格式化是**可选项**，默认勾选；
-    // 取消后保留文件系统、只清空内容（不是"保留旧文件"）。
-    // PIT-216：保留旧系统（旧系统移到 ~old，可「返回旧系统」）——
-    // 空间按"镜像内容 + 余量"估；不够就置灰。
-    {
-        // Use the same background space evidence as the staged confirmation;
-        // do not synchronously reread a large image on the UI thread.
-        const bool spaceOk2 = m_restoreEstimate &&
-                              m_restoreEstimate->availability.freshEnough;
-        opt2.showPreserveOld = true;
-        opt2.preserveOldEnabled = spaceOk2;
-        opt2.preserveOld = false;
-        opt2.preserveOldLabel = spaceOk2
-            ? Tr(L"保留旧系统（移到 ~old，可返回旧系统）")
-            : Tr(L"保留旧系统（空间不足，已禁用）");
-    }
-    opt2.showFormatBlock = true;
-    opt2.formatBlockLabel =
-        Tr(L"格式化目标分区（不勾选则保留文件系统、只清空内容）");
-    opt2.formatBlockEnabled = true;
-    opt2.formatBlock = true;
     opt2.showRename = true;
     opt2.rename = true;  // 用户 2026-11-14：默认勾选，可取消
     opt2.renameLabel = Tr(L"恢复后修改电脑名称为 ") + newName2;
-    if (CConfirmDlg::Ask2(m_hWnd, m_flow.task==wizard::Task::Install ? Tr(L"确认重装 Windows") : Tr(L"确认恢复"), confirm, Tr(L"取消"),
-                          m_flow.task==wizard::Task::Install ? Tr(L"开始重装") : Tr(L"开始恢复"), /*defaultIsRight=*/false,
-                          Tr(L"目标分区的数据将被清空。"), &opt2) != 1)
-        return false;
+    const std::wstring midLabel =
+        hasOldSystem ? Tr(L"系统留旧装新") : Tr(L"直接恢复系统");
+    const bool midEnabled = hasOldSystem ? spaceOk2 : targetNtfs;
+    const int r = CConfirmDlg::Ask3(
+        m_hWnd, m_flow.task==wizard::Task::Install ? Tr(L"确认重装 Windows") : Tr(L"确认恢复"), confirm, Tr(L"取消"),
+        midLabel, Tr(L"清洁恢复系统"),
+        /*defaultIdx=*/0,
+        /*midDisabled=*/!midEnabled, /*escIdx=*/0,
+        /*centerTitle=*/false, /*rightDisabled=*/false, &opt2);
+    if (r == 0) return false;
     m_formatSwap = false;
-    m_formatTarget = opt2.formatBlock;
-    m_targetMode = opt2.formatBlock ? "format" : "keep";
-    m_preserveOld = opt2.preserveOld;
-    if (m_preserveOld) m_formatTarget = false;  // 保留旧系统时不做格式化
+    m_overlayInstall = false;
+    if (r == 1 && !hasOldSystem) {
+        // 没有旧系统：中间按钮是覆盖安装，必须明确告知不格式化、不删文件。
+        if (CConfirmDlg::Ask2(
+                m_hWnd, Tr(L"直接恢复系统"),
+                Tr(L"目标分区没有旧系统。\n"
+                   L"“直接恢复系统”不会格式化或删除现有文件；\n"
+                   L"镜像中的文件会覆盖同名文件，其他文件保留。\n"
+                   L"仍要继续吗？"),
+                Tr(L"取消"), Tr(L"继续"),
+                /*defaultIsRight=*/false) != 1)
+            return false;
+        m_overlayInstall = true;
+        m_preserveOld = false;
+        m_formatTarget = false;
+        m_targetMode = "keep";
+    } else if (r == 1) {
+        m_preserveOld = true;
+        m_formatTarget = false;
+        m_targetMode = "keep";
+    } else {
+        m_preserveOld = false;
+        m_formatTarget = true;
+        m_targetMode = "format";
+    }
     m_computerName = opt2.rename ? newName2 : std::wstring();
     // 就地还原不走交换，引擎无意义但保持默认 swap（StageRestore 内部按需处理）
     m_restoreEngine  = "swap";
     m_restoreKeepOld = false;
     m_keepExistingOld = false;  // 新任务恒为 false；仅旧任务兼容字段
+    return true;
+}
+
+// 空分区/数据分区镜像的就地确认：不显示系统专属的保留旧系统/改机器名/修引导；
+// 只让用户选择“保留现有文件（覆盖同名）”或“格式化并还原”。
+bool CMainForm::AskInPlaceDataRestoreConfirm(const PartitionInfo& part,
+                                             const std::wstring& logNote) {
+    const bool targetNtfs = _wcsicmp(part.fs.c_str(), L"NTFS") == 0;
+    const DWORD winAttr = part.letter.empty()
+        ? INVALID_FILE_ATTRIBUTES
+        : GetFileAttributesW((part.letter + L":\\Windows").c_str());
+    const bool targetHasWindows =
+        winAttr != INVALID_FILE_ATTRIBUTES &&
+        (winAttr & FILE_ATTRIBUTE_DIRECTORY);
+    auto view = WizardView();
+    view.silent = false;
+    std::wstring confirm = view.details(m_flow.task) + L"\n";
+    confirm += std::wstring(Tr(L"这是空分区或数据分区镜像（不含 Windows 系统），还原后不会修复引导，也不能作为系统盘启动。")) + L"\n";
+    if (targetHasWindows)
+        confirm += std::wstring(Tr(L"目标分区当前含有 Windows 系统文件；继续还原后该分区不会是可启动的 Windows 系统。")) + L"\n";
+    confirm += std::wstring(Tr(L"保留现有文件：镜像中的文件覆盖同名文件，其他文件保留。")) + L"\n";
+    confirm += std::wstring(Tr(L"格式化并还原：先格式化目标分区（NTFS），再写入镜像文件；不保留现有文件。")) + L"\n";
+    if (!targetNtfs)
+        confirm += std::wstring(Tr(L"目标分区不是 NTFS，不能保留现有文件；只能选择“格式化并还原”。")) + L"\n";
+    confirm += Tr(L"立即就地还原，不需要重启。");
+    confirm += logNote;
+    if (!m_restoreWarnings.empty()) confirm += L"\n" + m_restoreWarnings;
+    if (!m_placementNote.empty()) confirm += L"\n" + m_placementNote;
+    ConfirmOptions opt;
+    const bool overlayEnabled = targetNtfs;
+    const int r = CConfirmDlg::Ask3(
+        m_hWnd, Tr(L"确认还原"), confirm, Tr(L"取消"),
+        Tr(L"保留现有文件"), Tr(L"格式化并还原"),
+        /*defaultIdx=*/0,  // 数据分区镜像：回车/ESC 都落在取消，必须明确点选操作
+        /*midDisabled=*/!overlayEnabled, /*escIdx=*/0,
+        /*centerTitle=*/false, /*rightDisabled=*/false, &opt);
+    if (r == 0) return false;
+    m_formatSwap = false;
+    m_restoreEngine = "swap";
+    m_restoreKeepOld = false;
+    m_preserveOld = false;
+    m_keepExistingOld = false;
+    m_computerName.clear();
+    m_restoreUniversal = false;
+    if (r == 1) {  // 保留现有文件（覆盖同名）
+        m_overlayInstall = true;
+        m_formatTarget = false;
+        m_targetMode = "keep";
+    } else {       // 格式化并还原
+        m_overlayInstall = false;
+        m_formatTarget = true;
+        m_targetMode = "format";
+    }
     return true;
 }
 
@@ -612,20 +767,21 @@ void CMainForm::StartRestoreAsync() {
     req.confirmedTargetIdentity = m_restoreTargetIdentity;
     req.confirmedTargetVolume = m_restoreTarget.volumeName;
     req.index = m_selImageIndex;
-    req.repairBoot = true;
+    req.repairBoot = !m_restoreDataImage;
     req.path = m_confirmNeedReboot ? RestorePath::Staged : RestorePath::InPlace;
     req.preparation = m_restoreSilent ? PreparationChoice::Automatic :
         (m_reusePrepared ? PreparationChoice::Reuse : PreparationChoice::Reextract);
     req.engine = m_restoreEngine;       // "swap"=先解压再重启 / "block"=重启后清空还原
     req.keepOld = m_restoreKeepOld;     // swap 时 true=保留 ~old 可返回；block 恒 false
     req.keepExistingOld = m_keepExistingOld;  // 旧任务兼容；新任务恒为 false（旧系统只保留一个）
+    req.overlayTarget = m_overlayInstall;  // 就地/PE：无旧系统时覆盖安装，不格式化/清空
     req.universal = m_restoreUniversal;  // UI 线程快照；worker 不访问控件
     req.driverDir = m_restoreDrivers;
     req.formatSwap = m_formatSwap;               // PIT-211
     req.formatTarget = m_formatTarget;           // PIT-214
     req.preserveOld = m_preserveOld;             // PIT-216
     req.targetMode = m_targetMode;               // "format" | "keep"
-    req.computerName = m_computerName;           // 空 = 不改名
+    req.computerName = m_restoreDataImage ? std::wstring() : m_computerName;  // 空 = 不改名
     req.verifyImage = m_restoreVerifyImage;      // H4（1.0）：默认关
     req.allowBootPathMismatch = m_allowBootMismatch;  // 用户已确认"仍要继续"
     // 加密镜像：口令来自本次运行输入（LoadWimImages 里问过并记在 imgsrc 表里）。

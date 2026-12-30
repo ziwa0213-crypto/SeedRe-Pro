@@ -68,13 +68,20 @@ bad["SEEDRECOVER_DISPLAY"] = "1.0 RC4"
 check(len(v.check(bad)) > 0, "display mismatch must fail")
 
 bad = dict(good)
-bad["SEEDRECOVER_BUILD"] = 10000
-bad["SEEDRECOVER_VERSION"] = "1.0.1.10000"
-check(len(v.check(bad)) > 0, "build > 9999 must fail")
+bad["SEEDRECOVER_BUILD"] = 100
+bad["SEEDRECOVER_VERSION"] = "1.0.1.100"
+check(len(v.check(bad)) > 0, "build > 99 must fail")
 
 bad = dict(good)
 bad["SEEDRECOVER_RC"] = 100
 check(len(v.check(bad)) > 0, "rc > 99 must fail")
+
+rolled = v.bump_macros(dict(good, SEEDRECOVER_BUILD=99))
+eq(v.derive(rolled)["internal"], "1.0.2.0", "carry at 99")
+eq(rolled["SEEDRECOVER_RC"], 0, "reset RC on carry")
+eq(rolled["SEEDRECOVER_REVISION"], 2, "edition revision after bump")
+eq(good["SEEDRECOVER_BUILD"], 0, "original not mutated")
+eq(v.check(v.read_macros()), [], "edition metadata consistent")
 
 # ---- 读写往返（临时文件）----
 with tempfile.TemporaryDirectory() as td:

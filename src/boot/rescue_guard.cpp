@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "../common/process.h"
+#include "../common/pathutil.h"
 #include "../common/version.h"
 #include "../common/zip.h"  // Crc32
 #include "uefi.h"
@@ -82,12 +83,15 @@ bool WriteText(const std::wstring& path, const std::string& text) {
 bool WriteAndVerify(const std::wstring& src, const std::wstring& dst,
                     std::string& log) {
     if (!FileExists(src)) {
-        log += "source missing: " + std::string(src.begin(), src.end()) + "\n";
+        log += "source missing: " + std::string(src.begin(), src.end()) +
+               " -> " + std::string(dst.begin(), dst.end()) + "\n";
         return false;
     }
     SetFileAttributesW(dst.c_str(), FILE_ATTRIBUTE_NORMAL);
     if (!CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
-        log += "write failed err=" + std::to_string(GetLastError()) + "\n";
+        log += "write failed err=" + std::to_string(GetLastError()) +
+               " source=" + std::string(src.begin(), src.end()) +
+               " dest=" + std::string(dst.begin(), dst.end()) + "\n";
         return false;
     }
     unsigned long long ssz = 0, dsz = 0;
@@ -161,6 +165,134 @@ bool RemoveTreeLocal(const std::wstring& path) {
     return RemoveDirectoryW(path.c_str()) != 0;
 }
 
+std::string NarrowPath(const std::wstring& path) {
+    return std::string(path.begin(), path.end());
+}
+
+bool EnsurePlainDirectoryRefresh(const std::wstring& path, std::string& log) {
+    const DWORD attrs = GetFileAttributesW(path.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES)
+        return (attrs & FILE_ATTRIBUTE_DIRECTORY) &&
+               !(attrs & FILE_ATTRIBUTE_REPARSE_POINT);
+    const std::wstring parent = ParentDir(path);
+    if (parent.empty() || parent == path ||
+        !EnsurePlainDirectoryRefresh(parent, log)) {
+        log += "refuse rescue directory through missing/reparse ancestor: " +
+               NarrowPath(path) + "\n";
+        return false;
+    }
+    if (!CreateDirectoryW(path.c_str(), nullptr) &&
+        GetLastError() != ERROR_ALREADY_EXISTS) {
+        log += "create system rescue directory failed: " +
+               NarrowPath(path) + "\n";
+        return false;
+    }
+    const DWORD after = GetFileAttributesW(path.c_str());
+    return after != INVALID_FILE_ATTRIBUTES &&
+           (after & FILE_ATTRIBUTE_DIRECTORY) &&
+           !(after & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+
+bool WriteVerifiedText(const std::wstring& path, const std::string& text) {
+    if (!WriteText(path, text)) return false;
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    LARGE_INTEGER size{};
+    const bool sized = GetFileSizeEx(h, &size) && size.QuadPart >= 0 &&
+                       static_cast<unsigned long long>(size.QuadPart) == text.size();
+    std::string back(static_cast<size_t>(size.QuadPart), '\0');
+    DWORD got = 0;
+    const bool read = sized && (text.empty() ||
+        (ReadFile(h, back.data(), static_cast<DWORD>(back.size()), &got, nullptr) &&
+         got == back.size()));
+    CloseHandle(h);
+    return read && back == text;
+}
+
+bool RefreshMinimalGrub(const std::wstring& espRoot,
+                        const std::wstring& assetDir,
+                        std::string& log,
+    std::string& msg) {
+    const std::wstring espDir = espRoot + L"EFI\\SeedRecover";
+    const bool menu = FileExists(espDir + L"\\Menu\\shimx64.efi");
+    const bool temp = FileExists(espDir + L"\\Temp\\shimx64.efi");
+    const std::wstring root = ProductRootDir();
+    const std::wstring rescueDir =
+        JoinPath(JoinPath(root, L"System"), L"Rescue");
+    if (!menu && !temp) return false;
+    const std::wstring debianDir = espRoot + L"EFI\\debian";
+    const std::wstring sharedCfg = debianDir + L"\\grub.cfg";
+    if (!EnsurePlainDirectoryRefresh(debianDir, log)) {
+        msg = RescuePayloadWriteFailedMessage();
+        return false;
+    }
+    std::string existingLine;
+    if (FileExists(sharedCfg) &&
+        (!ReadFirstLine(sharedCfg, existingLine) ||
+         existingLine != "# SeedRecover managed grub.cfg")) {
+        log += "third-party /EFI/debian/grub.cfg preserved\n";
+        msg = RescuePayloadWriteFailedMessage();
+        return false;
+    }
+    if (!EnsurePlainDirectoryRefresh(rescueDir, log)) {
+        msg = RescuePayloadWriteFailedMessage();
+        return false;
+    }
+    struct Target { std::wstring src, dst; };
+    std::vector<Target> targets = {
+        {assetDir + L"\\bootfiles\\vmlinuz-zjrestore",
+         rescueDir + L"\\vmlinuz-zjrestore"},
+        {assetDir + L"\\bootfiles\\initramfs-zjrestore.cpio.gz",
+         rescueDir + L"\\initramfs-zjrestore.cpio.gz"},
+    };
+    if (menu) {
+        targets.push_back({assetDir + L"\\bootfiles\\sb\\shimx64.efi",
+                           espDir + L"\\Menu\\shimx64.efi"});
+        targets.push_back({assetDir + L"\\bootfiles\\sb\\grubx64.efi",
+                           espDir + L"\\Menu\\grubx64.efi"});
+    }
+    if (temp) {
+        targets.push_back({assetDir + L"\\bootfiles\\sb\\shimx64.efi",
+                           espDir + L"\\Temp\\shimx64.efi"});
+        targets.push_back({assetDir + L"\\bootfiles\\sb\\grubx64.efi",
+                           espDir + L"\\Temp\\grubx64.efi"});
+    }
+    std::vector<bool> readable;
+    for (const auto& t : targets) readable.push_back(FileExists(t.src));
+    if (!RescueSourcesAllReadable(readable)) {
+        for (const auto& t : targets)
+            if (!FileExists(t.src))
+                log += "source missing: " + NarrowPath(t.src) + "\n";
+        msg = RescuePayloadWriteFailedMessage();
+        return false;
+    }
+    for (const auto& t : targets)
+        if (!WriteAndVerify(t.src, t.dst, log)) {
+            msg = RescuePayloadWriteFailedMessage();
+            RemoveUefiBootEntry(log, false);
+            return false;
+        }
+    const std::string cfg = BuildGrubRescueConfig(rescueDir);
+    if (cfg.empty() || !WriteVerifiedText(sharedCfg, cfg)) {
+        msg = RescuePayloadWriteFailedMessage();
+        RemoveUefiBootEntry(log, false);
+        return false;
+    }
+    const std::string build = std::string(SEEDRECOVER_VERSION) + "\n";
+    if (!WriteVerifiedText(espDir + L"\\rescue-build.txt", build)) {
+        msg = RescuePayloadWriteFailedMessage();
+        RemoveUefiBootEntry(log, false);
+        return false;
+    }
+    if (!WriteVerifiedText(rescueDir + L"\\rescue-build.txt", build)) {
+        msg = RescuePayloadWriteFailedMessage();
+        RemoveUefiBootEntry(log, false);
+        return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 bool ReadEspRescuePayload(const std::wstring& espRoot, EspRescuePayload& out,
@@ -184,6 +316,21 @@ bool ReadEspRescuePayload(const std::wstring& espRoot, EspRescuePayload& out,
     }
     out.hasKernel = FileExists(dir + L"\\vmlinuz-zjrestore.efi") ||
                     FileExists(dir + L"\\vmlinuz-zjrestore");
+    const bool minimal =
+        FileExists(dir + L"\\Menu\\shimx64.efi") ||
+        FileExists(dir + L"\\Temp\\shimx64.efi");
+    if (minimal) {
+        const std::wstring rescue =
+            JoinPath(JoinPath(ProductRootDir(), L"System"), L"Rescue");
+        const std::wstring kernel = rescue + L"\\vmlinuz-zjrestore";
+        const std::wstring initrd = rescue + L"\\initramfs-zjrestore.cpio.gz";
+        out.hasKernel = out.hasKernel || FileExists(kernel);
+        if (!out.hasInitramfs && FileExists(initrd)) {
+            out.hasInitramfs = true;
+            FileSizeOf(initrd, out.initramfsSize);
+            if (deepCrc) out.crcKnown = FileCrc32(initrd, out.initramfsCrc);
+        }
+    }
     return true;
 }
 
@@ -256,6 +403,16 @@ bool RefreshEspRescuePayload(const std::wstring& espRoot,
              esp.initramfsSize, SEEDRECOVER_VERSION, biSize);
     log += head;
 
+    const bool minimalGrub =
+        FileExists(dir + L"\\Menu\\shimx64.efi") ||
+        FileExists(dir + L"\\Temp\\shimx64.efi");
+    if (minimalGrub) {
+        log += "minimal GRUB rescue -> refresh product-directory payload and ESP chain\n";
+        const bool refreshed = RefreshMinimalGrub(espRoot, assetDir, log, msg);
+        if (refreshed) log += "minimal GRUB rescue refreshed and verified\n";
+        return refreshed;
+    }
+
     if (!RescuePayloadMustNotBeReused(state)) {
         log += "rescue payload matches builtin (keep)\n";
         // 历史遗留的载荷备份也顺手清掉（不占空间就不留）。
@@ -313,6 +470,24 @@ bool RefreshEspRescuePayload(const std::wstring& espRoot,
     }
 
     // 顺序契约：remove-old → write-new → verify（见 RescuePayloadDeploySteps）。
+    // 2026-12-12：先确认所有源资产存在；源缺失时绝不能先删 ESP 旧载荷。
+    {
+        std::vector<bool> sourcesReadable;
+        sourcesReadable.reserve(targets.size());
+        for (const auto& t : targets)
+            sourcesReadable.push_back(FileExists(t.src));
+        if (!RescueSourcesAllReadable(sourcesReadable)) {
+            for (const auto& t : targets) {
+                if (!FileExists(t.src))
+                    log += "source missing: " +
+                           std::string(t.src.begin(), t.src.end()) + "\n";
+            }
+            log += "rescue payload refresh aborted before removing old files\n";
+            msg = RescuePayloadWriteFailedMessage();
+            log += msg + "\n";
+            return false;
+        }
+    }
     bool removedAny = false;
     bool ok = true;
     for (const auto& t : targets) {

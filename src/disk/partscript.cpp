@@ -1,5 +1,7 @@
 // 新硬盘初始化的 diskpart 脚本生成（纯逻辑）。见 partscript.h。
 #include "partscript.h"
+#include "common/i18n.h"
+#include "partinit.h"
 
 #include <cstdio>
 
@@ -98,6 +100,41 @@ std::string JoinDiskpartSteps(const std::vector<PartScriptStep>& steps,
     }
     all += "exit\n";
     return all;
+}
+
+bool CanWipeWholeDisk(const DiskInfo& disk, bool pe, int programDisk,
+                      std::wstring& why) {
+    why.clear();
+    if (disk.isRemovable || disk.isUsb) {
+        why = Tr(L"可移动/U 盘不能整盘清空。");
+        return false;
+    }
+    if (disk.sizeBytes == 0) {
+        why = Tr(L"无法读取磁盘容量，不能清空。");
+        return false;
+    }
+    if (!pe) {
+        for (const auto& p : disk.parts) {
+            if (p.isSystem) {
+                why = Tr(L"这是当前正在运行的系统盘，不能在 Windows 中清空。");
+                return false;
+            }
+        }
+        if (programDisk >= 0 &&
+            disk.index == static_cast<uint32_t>(programDisk)) {
+            why = Tr(L"这是本程序所在磁盘，清空会删除正在运行的程序。");
+            return false;
+        }
+    }
+    return true;
+}
+
+std::string BuildDiskCleanScript(uint32_t diskIndex) {
+    char buf[96] = {};
+    std::snprintf(buf, sizeof(buf),
+                  "select disk %u\r\nclean\r\nexit\r\n",
+                  static_cast<unsigned>(diskIndex));
+    return buf;
 }
 
 }  // namespace seedrecover

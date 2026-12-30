@@ -30,8 +30,10 @@ CDuiString CPasswordDlg::GetSkinFolder() { return _T("skin\\"); }
 
 CDuiString CPasswordDlg::GetSkinFile() {
     std::wstring xml = seedrecover::LoadSkinXml(L"passwd.xml");
-    if (!xml.empty()) return CDuiString(xml.c_str());
-    return _T("passwd.xml");
+#ifndef SEEDRE_PREVIEW
+    if (xml.empty()) return _T("passwd.xml");
+#endif
+    return CDuiString(xml.c_str());
 }
 
 LPCTSTR CPasswordDlg::GetWindowClassName() const {

@@ -50,6 +50,7 @@
 #include "imgsrc.h"
 
 #include "ops_internal.h"
+#include "plugin_ops.h"
 
 namespace seedrecover {
 
@@ -171,10 +172,13 @@ StagedTaskState CheckStagedTaskState(std::string* detailOut, int* firmwareEntry)
         const bool bootOk = UefiEntryOnEsp(espRoot, true, entry, d) &&
                             UefiTempBootStateOk(d, entry);
         const DWORD ka = GetFileAttributesW(
+            (espRoot + L"EFI\\SeedRecover\\Temp\\shimx64.efi").c_str());
+        const DWORD legacyKa = GetFileAttributesW(
             (espRoot + L"EFI\\SeedRecover\\vmlinuz-zjtemp.efi").c_str());
         UnmountEsp(espRoot, blog);
-        if (!bootOk || ka == INVALID_FILE_ATTRIBUTES) {
-            setD("temporary kernel missing on ESP (staged entry already disarmed)");
+        if (!bootOk || (ka == INVALID_FILE_ATTRIBUTES &&
+                        legacyKa == INVALID_FILE_ATTRIBUTES)) {
+            setD("temporary GRUB entry missing on ESP (staged entry already disarmed)");
             return StagedTaskState::NoBootEntry;
         }
         if (firmwareEntry) *firmwareEntry = entry;
@@ -222,6 +226,14 @@ int ArmExistingStagedTask(std::string& err, BootResumeSnapshot& before,
     OpLockGuard lock;
     if (!lock.ok()) { err = Tr("另一个任务正在执行，请等待完成后重试"); return 1; }
     if (IsWinPE()) { err = Tr("待执行任务只能在正常 Windows 中继续"); return 4; }
+    {
+        std::string pluginBoot;
+        if (!EnsureNoActivePluginBootLease(pluginBoot)) {
+            err = std::string(Tr("检测到尚未结束的插件启动任务，本次操作尚未修改目标：")) +
+                  "\n" + pluginBoot;
+            return 1;
+        }
+    }
     std::string detail;
     if (CheckStagedTaskState(&detail, &before.armedNext) != StagedTaskState::Ok) {
         err = Tr("待执行任务未通过自检，已保留原任务，请先查看日志：") + detail;

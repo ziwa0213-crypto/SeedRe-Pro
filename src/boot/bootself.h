@@ -45,14 +45,29 @@ bool EnsureNtfsBootRegion(const std::wstring& volRoot,
 bool BcdFileLooksUsable(const std::wstring& bcdPath, std::string& detail);
 
 // 把 BCD 缓冲里的 16 字节 from 全部替换成 to，返回替换次数。
-// UEFI 模板的两处分区 GUID 占位（ESP 5 次 / 系统卷 10 次）就靠它。
+// 通用字节替换；UEFI 模板的设备绑定使用 PatchUefiBcdTemplate。
 int PatchBcdBytes(std::vector<unsigned char>& buf, const unsigned char from[16],
                   const unsigned char to[16]);
+
+// 绑定 UEFI 模板中所有分区/物理盘设备记录。模板含 5 个 ESP 分区占位
+// （其中 3 个是 0x48 字节 BCD 设备记录，2 个是 EFI HardDrive 路径）和
+// 10 个系统分区占位（均为 BCD 设备记录），并分别为 13 个 BCD 设备记录
+// 填入对应物理盘 GUID。任一处结构/数量不符就整体拒绝，不留下半改文件。
+bool PatchUefiBcdTemplate(std::vector<unsigned char>& buf,
+                          const unsigned char espPart[16],
+                          const unsigned char espDisk[16],
+                          const unsigned char volPart[16],
+                          const unsigned char volDisk[16], std::string& detail);
 
 // 读卷所在分区的 GPT 分区 GUID（**原始 16 字节内存布局**，与 BCD 设备元素里的
 // 表示一致：Data1/2/3 小端 + Data4）。volRoot 形如 L"S:\\"。
 bool GetVolumeGuidRaw(const std::wstring& volRoot, unsigned char out[16],
                       std::string& log);
+
+// 读卷所在物理盘的 GPT 磁盘 GUID（原始 16 字节内存布局）。要求卷恰好
+// 位于一个磁盘；物理盘必须是 GPT。供 BCD 设备记录绑定使用。
+bool GetVolumeDiskGuidRaw(const std::wstring& volRoot, unsigned char out[16],
+                          std::string& log);
 
 // 只生成引导文件树（\bootmgr + \Boot\*），**不写分区引导区**：
 // 用途 ① 就地还原直接写目标盘根（EnsureBiosBootFiles 内部调用）；
@@ -77,7 +92,7 @@ bool EnsureBiosBootFiles(const std::wstring& targetRoot,
 // 确保 ESP 能引导 Windows（UEFI）：
 //   \EFI\Microsoft\Boot\{bootmgfw.efi, BCD, bootmgr.efi, Fonts, Resources, <lang>}
 //   \EFI\BOOT\BOOTX64.EFI（固件兜底路径）
-//   BCD 模板里的两个 GUID 占位 → ESP / 目标系统分区的真实 GUID。
+//   BCD 模板里的 ESP/系统分区及物理盘 GUID 占位 → 本次强身份确认的真实值。
 //   overwriteBcd 语义同上（ESP 不被我们格式化，默认应保留有效 BCD）。
 // 不写固件启动项（那是 uefi::EnsureWindowsBootEntry 的事，失败不算致命）。
 // UEFI 引导修复走哪条路（PIT-193）。纯逻辑，单测覆盖。

@@ -66,6 +66,25 @@ void CMainForm::StartBackup() {
         MessageBoxW(m_hWnd, msg, Tr(L"备份不重启"), MB_OK | MB_ICONWARNING);
         return;
     }
+    // 空分区/数据分区提醒（不禁止）：防止用户误把非系统分区当成 Windows 系统备份。
+    // 默认按钮 = 取消（回车/ESC 都不继续），必须用户明确选择「仍然备份」。
+    if (ClassifyBackupSourceNotice(source) != BackupSourceNotice::kWindowsSystem) {
+        const wchar_t* msg = Tr(
+            L"所选源分区未检测到完整的 Windows 系统文件"
+            L"（可能是空分区或纯数据分区）。\n\n"
+            L"仍要把它作为分区镜像备份吗？\n"
+            L"空分区/数据分区镜像不含 Windows 系统，不能作为系统盘启动；"
+            L"还原时只能就地还原到未被占用的目标分区（例如在 PE 中）。");
+        if (CConfirmDlg::Ask2(m_hWnd, Tr(L"确认备份分区"), msg,
+                              Tr(L"取消"), Tr(L"仍然备份"),
+                              /*defaultIsRight=*/false) != 1) {
+            LogInfo("GUI backup cancelled at non-system source notice");
+            SetStatus(Tr(L"已取消"));
+            return;
+        }
+        LogWarn("GUI backup continues for non-system volume root: " +
+                W2U(source));
+    }
     // 云同步目录整目录排除（PIT-164/314）。必须在开始前明确告知用户：
     // 仅在线文件不会进镜像，退出 OneDrive 客户端也不会自动下载。
     const std::vector<std::wstring> cloudDirs =
@@ -199,14 +218,17 @@ void CMainForm::StartIncrementalBackup() {
     }
     const int n = static_cast<int>(imgs.size());
     // 单个时间点的含义必须先讲清（避免用户以为"只存差异块"）。
-    wchar_t head[768] = {};
-    swprintf(head, 768,
+    wchar_t head[1024] = {};
+    swprintf(head, 1024,
              Tr(L"将把当前分区的新状态作为第 %d 个时间点追加到：\n%ls\n\n"
                 L"未变更的文件不重复占空间；改动过的文件会整份重存。\n"
                 L"旧时间点全部保留（镜像只增不减），还原时可选任一版本。\n\n"
                 L"确定开始追加吗？"),
              n + 1, dest.c_str());
-    if (CConfirmDlg::Ask2(m_hWnd, Tr(L"增量备份"), head, Tr(L"取消"),
+    std::wstring headText = head;
+    if (ClassifyBackupSourceNotice(source) != BackupSourceNotice::kWindowsSystem)
+        headText += Tr(L"\n注意：所选源分区未检测到完整的 Windows 系统文件（可能是空分区或纯数据分区）；空分区/数据分区镜像不能作为系统盘启动，还原时只能就地还原。");
+    if (CConfirmDlg::Ask2(m_hWnd, Tr(L"增量备份"), headText, Tr(L"取消"),
                           Tr(L"开始追加"), /*defaultIsRight=*/false) != 1)
         return;
 

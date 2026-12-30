@@ -2,6 +2,7 @@
 // Only fixed embedded files are extracted; never overwrites the app cache.
 #include <windows.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <stddef.h>
 
 // GCC may lower struct initializers to these; no CRT import is permitted.
@@ -28,12 +29,90 @@ static const wchar_t title[] = L"SeedRe Standard";
 
 static BOOL join(wchar_t *out, DWORD cap, LPCWSTR a, LPCWSTR b) {
     DWORD na = (DWORD)lstrlenW(a), nb = (DWORD)lstrlenW(b);
-    if (na + nb + 2 > cap) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
-    lstrcpyW(out, a); out[na] = L'\\'; lstrcpyW(out + na + 1, b); return TRUE;
+    BOOL hasSlash = na && (a[na - 1] == L'\\' || a[na - 1] == L'/');
+    DWORD need = na + nb + (hasSlash ? 1 : 2);
+    if (need > cap) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+    lstrcpyW(out, a);
+    if (!hasSlash) { out[na++] = L'\\'; out[na] = 0; }
+    lstrcpyW(out + na, b); return TRUE;
+}
+static BOOL directory_of(wchar_t *out, DWORD cap, LPCWSTR path) {
+    DWORD n = (DWORD)lstrlenW(path), k = n;
+    while (k && path[k - 1] != L'\\' && path[k - 1] != L'/') --k;
+    if (!k || (k == 1 && n > 3)) { SetLastError(ERROR_BAD_PATHNAME); return FALSE; }
+    if (k > 1) --k;
+    if (k == 2 && path[1] == L':') k = 3;
+    if (k + 1 > cap) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+    memcpy(out, path, k * sizeof(wchar_t)); out[k] = 0;
+    return TRUE;
+}
+static BOOL product_root(wchar_t *out, DWORD cap, LPCWSTR origin) {
+    DWORD n = (DWORD)lstrlenW(origin), slash = n;
+    while (slash && origin[slash - 1] != L'\\' && origin[slash - 1] != L'/') --slash;
+    if (slash < n && lstrcmpiW(origin + slash, L"SeedRecover") == 0) {
+        if (n + 1 > cap) { SetLastError(ERROR_FILENAME_EXCED_RANGE); return FALSE; }
+        lstrcpyW(out, origin); return TRUE;
+    }
+    /* Standard single-file launches install into the machine program folder.
+       An explicit ...\SeedRecover folder was preserved above. */
+    {
+        static const wchar_t *names[] = { L"ProgramW6432", L"ProgramFiles" };
+        wchar_t base[512]; DWORD i, m;
+        for (i = 0; i < 2; ++i) {
+            SetLastError(0);
+            m = GetEnvironmentVariableW(names[i], base, 512);
+            if (m && m < 512) {
+                while (m > 3 && (base[m - 1] == L'\\' || base[m - 1] == L'/')) base[--m] = 0;
+                if (m >= 3 && base[1] == L':' && (base[2] == L'\\' || base[2] == L'/'))
+                    return join(out, cap, base, L"SeedRecover");
+            }
+        }
+        SetLastError(ERROR_ENVVAR_NOT_FOUND);
+        return FALSE;
+    }
 }
 static BOOL plain_dir(LPCWSTR p) {
     DWORD a = GetFileAttributesW(p);
     return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY) && !(a & FILE_ATTRIBUTE_REPARSE_POINT);
+}
+typedef BOOL (WINAPI *OpenTokenFn)(HANDLE, DWORD, PHANDLE);
+typedef BOOL (WINAPI *TokenInfoFn)(HANDLE, TOKEN_INFORMATION_CLASS, LPVOID,
+                                   DWORD, PDWORD);
+static BOOL is_elevated(void) {
+    HMODULE advapi = LoadLibraryW(L"advapi32.dll");
+    TOKEN_ELEVATION elevation = {0};
+    HANDLE token = NULL;
+    DWORD got = 0;
+    BOOL ok = FALSE;
+    OpenTokenFn open_token;
+    TokenInfoFn token_info;
+    if (!advapi) return FALSE;
+    open_token = (OpenTokenFn)GetProcAddress(advapi, "OpenProcessToken");
+    token_info = (TokenInfoFn)GetProcAddress(advapi, "GetTokenInformation");
+    if (open_token && token_info &&
+        open_token(GetCurrentProcess(), TOKEN_QUERY, &token) &&
+        token_info(token, TokenElevation, &elevation, sizeof(elevation), &got))
+        ok = elevation.TokenIsElevated != 0;
+    if (token) CloseHandle(token);
+    FreeLibrary(advapi);
+    return ok;
+}
+static BOOL relaunch_elevated(LPCWSTR self, LPCWSTR args, LPCWSTR origin, DWORD *rc) {
+    SHELLEXECUTEINFOW sei = {0};
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = self;
+    sei.lpParameters = (args && *args) ? args : NULL;
+    sei.lpDirectory = origin;
+    sei.nShow = SW_SHOWNORMAL;
+    if (!ShellExecuteExW(&sei) || !sei.hProcess) return FALSE;
+    WaitForSingleObject(sei.hProcess, INFINITE);
+    DWORD code = 1;
+    GetExitCodeProcess(sei.hProcess, &code);
+    CloseHandle(sei.hProcess);
+    if (rc) *rc = code;
+    return TRUE;
 }
 static BOOL dirs(wchar_t *p) {
     DWORD n = (DWORD)lstrlenW(p), i, start = 3;
@@ -124,30 +203,36 @@ static void report(DWORD e, BOOL cli) {
 }
 
 void WINAPI PortableEntry(void) {
-    wchar_t self[512], base[512], root[512], run[512], worker[512], leaf[96];
+    wchar_t self[512], origin[512], product[512], runtime[512], root[512],
+            run[512], worker[512], leaf[96];
     BOOL owned = FALSE, cli; DWORD rc = 1, error = ERROR_SUCCESS, i, n;
     HMODULE module = GetModuleHandleW(NULL);
     LPCWSTR args = arguments(GetCommandLineW()); cli = *args != 0;
     n = GetModuleFileNameW(NULL, self, 512);
     if (!n || n >= 512) { error = ERROR_FILENAME_EXCED_RANGE; goto done; }
-    n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, 512);
-    if (!n) {
-        // WinPE may lack LOCALAPPDATA and a shell profile. Use the same verified
-        // base for the bootstrap and worker. Never fall back to the current folder.
-        if (SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, SHGFP_TYPE_CURRENT, base) != S_OK || !base[0]) {
-            n = GetWindowsDirectoryW(base, 512);
-            if (!n || n > 175) { error = ERROR_PATH_NOT_FOUND; goto done; }
-            lstrcatW(base, L"\\Temp");
-        }
-        if (!SetEnvironmentVariableW(L"LOCALAPPDATA", base)) { error = GetLastError(); goto done; }
+    if (!directory_of(origin, 512, self) || !product_root(product, 512, origin)) {
+        error = GetLastError(); goto done;
     }
-    if (n >= 512 || lstrlenW(base) > 180) { error = ERROR_FILENAME_EXCED_RANGE; goto done; }
-    if (!join(root, 512, base, L"SeedRecover\\bootstrap") || !dirs(root)) { error = GetLastError(); goto done; }
+    if (lstrlenW(product) > 180 ||
+        !join(runtime, 512, product, L"Runtime") ||
+        !join(root, 512, runtime, L"bootstrap") || !dirs(root)) {
+        error = GetLastError();
+        if (!cli && error == ERROR_ACCESS_DENIED && !is_elevated() &&
+            relaunch_elevated(self, args, origin, &rc)) {
+            ExitProcess(rc);
+        }
+        goto done;
+    }
     for (i = 0; i < 16; ++i) {
         wsprintfW(leaf, L"run-%lu-%lu-%lu", GetCurrentProcessId(), GetTickCount(), i);
         if (!join(run, 512, root, leaf)) { error = GetLastError(); goto done; }
         if (CreateDirectoryW(run, NULL)) { owned = TRUE; break; }
-        if (GetLastError() != ERROR_ALREADY_EXISTS) { error = GetLastError(); goto done; }
+        error = GetLastError();
+        if (error == ERROR_ACCESS_DENIED && !cli && !is_elevated() &&
+            relaunch_elevated(self, args, origin, &rc)) {
+            ExitProcess(rc);
+        }
+        if (error != ERROR_ALREADY_EXISTS) goto done;
     }
     if (!owned) { error = ERROR_ALREADY_EXISTS; goto done; }
     if (!plain_dir(run)) { error = ERROR_REPARSE_TAG_INVALID; goto done; }

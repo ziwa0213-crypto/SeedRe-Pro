@@ -110,4 +110,24 @@ bool ImagePathReady(const std::wstring& p) {
     return LooksLikeImagePath(p);
 }
 
+BackupSourceNotice ClassifyBackupSourceNotice(const std::wstring& root) {
+    std::wstring base = root;
+    while (!base.empty() && (base.back() == L'/' || base.back() == L'\\'))
+        base.pop_back();
+    auto exists = [&](const wchar_t* rel) {
+        const std::wstring path = base + rel;
+        const DWORD a = ::GetFileAttributesW(path.c_str());
+        return a != INVALID_FILE_ATTRIBUTES &&
+               (a & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    };
+    const bool winload =
+        exists(L"\\Windows\\System32\\winload.exe") ||
+        exists(L"\\Windows\\system32\\winload.exe");
+    const bool systemHive =
+        exists(L"\\Windows\\System32\\config\\SYSTEM") ||
+        exists(L"\\Windows\\system32\\config\\SYSTEM");
+    return winload && systemHive ? BackupSourceNotice::kWindowsSystem
+                                 : BackupSourceNotice::kNotWindowsSystem;
+}
+
 }  // namespace seedrecover

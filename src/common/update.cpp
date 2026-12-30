@@ -158,6 +158,9 @@ bool OpenRequest(HINTERNET session, const std::wstring& url,
         error = L"cannot create update request (" + std::to_wstring(GetLastError()) + L")";
         return false;
     }
+    // 2026-12-12 用户反馈：检查更新在旧代码里能挂几分钟（HTTP 500/网络慢），
+    // 状态栏一直停在“正在检查更新…”。给 WinHTTP 设置上限，避免无限等待。
+    WinHttpSetTimeouts(out.request, 5000, 5000, 15000, 30000);
     DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
     WinHttpSetOption(out.request, WINHTTP_OPTION_REDIRECT_POLICY, &policy,
                      sizeof(policy));
@@ -261,8 +264,8 @@ bool HttpGetBody(const std::wstring& url, std::string& body,
     return false;
 }
 
-bool Sha256File(const std::wstring& path, std::string& hex,
-                std::wstring& error) {
+bool Sha256FileInternal(const std::wstring& path, std::string& hex,
+                        std::wstring& error) {
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -333,20 +336,19 @@ bool WriteTextUtf16(const std::wstring& path, const std::wstring& text,
 
 }  // namespace
 
+bool ComputeFileSha256Hex(const std::wstring& path, std::string& hex,
+                          std::wstring& error) {
+    return Sha256FileInternal(path, hex, error);
+}
+
 std::wstring UpdateRepo() { return SEEDRECOVER_UPDATE_REPO; }
 
 std::wstring UpdateDir() {
-    wchar_t buf[MAX_PATH] = {};
-    std::wstring root;
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH) > 0 && buf[0])
-        root = buf;
-    else {
-        if (GetTempPathW(MAX_PATH, buf) > 0) root = buf;
-    }
-    if (root.empty()) root = L".";
-    std::wstring dir = root;
-    if (!dir.empty() && dir.back() != L'\\' && dir.back() != L'/') dir += L'\\';
-    dir += L"SeedRecover\\update";
+    const std::wstring root = ProductRootDir();
+    if (root.empty()) return {};
+    const std::wstring runtime = root + L"\\Runtime";
+    const std::wstring dir = runtime + L"\\Update";
+    MakeDirTree(runtime);
     MakeDirTree(dir);
     return dir;
 }
@@ -664,7 +666,7 @@ bool VerifyFileSha256(const std::wstring& path, const std::string& expected,
         return false;
     }
     std::string actual;
-    if (!Sha256File(path, actual, error)) return false;
+    if (!ComputeFileSha256Hex(path, actual, error)) return false;
     if (_stricmp(actual.c_str(), expected.c_str()) != 0) {
         error = L"SHA-256 mismatch";
         return false;

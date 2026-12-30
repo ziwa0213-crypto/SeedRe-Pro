@@ -91,11 +91,11 @@
       <GlyphCheck name="Silent" float="true" pos="418,548,1420,609" fontsize="24" boxsize="29" visible="false" />
       <SkinLabel name="AdvancedHint" float="true" pos="418,630,1423,703" fontsize="22" color="#FF8A4806" visible="false" />
 
-      <WizardRow name="Row1" float="true" pos="415,263,1423,365" kind="tool" visible="false" />
-      <WizardRow name="Row2" float="true" pos="415,375,1423,477" kind="tool" visible="false" />
-      <WizardRow name="Row3" float="true" pos="415,487,1423,589" kind="tool" visible="false" />
-      <WizardRow name="Row4" float="true" pos="415,599,1423,701" kind="tool" visible="false" />
-      <WizardRow name="Row5" float="true" pos="415,711,1423,813" kind="tool" visible="false" />
+      <WizardRow name="Row1" float="true" pos="415,249,1423,339" kind="tool" visible="false" />
+      <WizardRow name="Row2" float="true" pos="415,347,1423,437" kind="tool" visible="false" />
+      <WizardRow name="Row3" float="true" pos="415,445,1423,535" kind="tool" visible="false" />
+      <WizardRow name="Row4" float="true" pos="415,543,1423,633" kind="tool" visible="false" />
+      <WizardRow name="Row5" float="true" pos="415,641,1423,731" kind="tool" visible="false" />
       <SkinButton name="SiteLink" float="true" pos="1066,746,1423,814" text="打开交流论坛" role="link" fontsize="23" visible="false" />
       <SkinButton name="BackBtn" float="true" pos="415,747,640,815" text="上一步" fontsize="24" visible="false" />
       <SkinButton name="CheckOnlyBtn" float="true" pos="1143,747,1423,815" text="检查镜像" fontsize="24" role="primary" enabled="false" visible="false" />

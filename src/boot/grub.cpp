@@ -23,6 +23,12 @@
 
 namespace seedrecover {
 namespace {
+constexpr char kBiosRescueKernelPath[] =
+    "/Program\\ Files/SeedRecover/System/Rescue/vmlinuz-zjrestore";
+constexpr char kBiosRescueInitrdPath[] =
+    "/Program\\ Files/SeedRecover/System/Rescue/"
+    "initramfs-zjrestore.cpio.gz";
+
 thread_local std::map<std::wstring, std::wstring> ownedEspMounts;
 std::wstring EspMountDevice(const std::wstring& root) {
     wchar_t device[1024]{};
@@ -137,6 +143,11 @@ bool RemoveTree(const std::wstring& path) {
 
 }  // namespace
 
+std::wstring RescuePayloadDir(const std::wstring& deployDrive) {
+    return deployDrive +
+           L"Program Files\\SeedRecover\\System\\Rescue";
+}
+
 std::wstring ExeDir() {
     // 实现已下沉到 common（common 层的 i18n 也要定位 <root>\lang\，不能反向依赖 boot）；
     // 本包装保留在原声明处（grub.h），全仓调用点无需改动。
@@ -235,11 +246,12 @@ static bool RecoveryDirIsOurs(const std::wstring& dir) {
         return GetFileAttributesW(p.c_str()) != INVALID_FILE_ATTRIBUTES;
     };
     return exists(dir + L"\\boot\\vmlinuz-zjrestore") ||
+           exists(dir + L"\\vmlinuz-zjrestore") ||
+           exists(dir + L"\\initramfs-zjrestore.cpio.gz") ||
            exists(dir + L"\\rescue-build.txt") ||
            exists(dir + L"\\menu-redeploy.txt") ||
            exists(dir + L"\\vmlinuz-zjrestore.efi") ||
            exists(dir + L"\\vmlinuz-zjtemp.efi") ||
-           exists(dir + L"\\initramfs-zjrestore.cpio.gz") ||
            exists(dir + L"\\shimx64.efi") ||
            exists(dir + L"\\grubx64.efi") ||
            exists(dir + L"\\grub.cfg") ||
@@ -254,14 +266,28 @@ bool WriteMenuLst(const std::wstring& dataDrive, std::string& log,
     // PIT-246：title 只引用 bootnames.h 的同一常量，不再各写一套（门禁
     // check-brand.py 会校验 kMenuEntryDescAnsi 与 kMenuEntryDesc 一致）。
     const char* entryKind = temporary ? "temp" : "menu";
+    const std::string kernel =
+        std::string("kernel ") + kBiosRescueKernelPath + " "
+        "nvme_core.io_timeout=1 quiet loglevel=3 zjre=1 zjentry=" +
+        std::string(entryKind) + "\n";
     std::string content =
         "# SeedRecover GRUB4DOS menu (auto-generated)\n"
+        // Entry 0 asks GRUB4DOS to select 1024x768x32.  Entry 1 is the
+        // automatic safe-video fallback: no firmware-specific vga= number is
+        // ever passed, so a missing mode cannot stop Linux at the interactive
+        // video-mode prompt.
+        "fallback 1\n"
         "timeout 0\n"
         "default 0\n"
         "\n"
         "title " + std::string(kMenuEntryDescAnsi) + "\n"
-        "kernel /SeedRecover/boot/vmlinuz-zjrestore vga=0x345 nvme_core.io_timeout=1 quiet loglevel=3 zjre=1 zjentry=" + entryKind + "\n"
-        "initrd /SeedRecover/boot/initramfs-zjrestore.cpio.gz\n";
+        "setvbe 1024x768x32\n"
+        + kernel +
+        "initrd " + std::string(kBiosRescueInitrdPath) + "\n"
+        "\n"
+        "title " + std::string(kMenuEntryDescAnsi) + " Fallback\n" +
+        kernel +
+        "initrd " + std::string(kBiosRescueInitrdPath) + "\n";
     // Do not clobber a third-party menu.lst.  Only a menu carrying our
     // generated header may be refreshed/replaced; anything else is preserved
     // and the deployment is reported as failed so the user can resolve it.
@@ -285,13 +311,11 @@ bool WriteMenuLst(const std::wstring& dataDrive, std::string& log,
 
 bool CopyBootFiles(const std::wstring& dataDrive, const std::wstring& exeDir,
                    std::string& log) {
-    std::wstring rec = dataDrive + kRecoveryDir;
-    std::wstring boot = rec + L"\\boot";
-    std::wstring scripts = rec + L"\\scripts";
-    CreateDirectoryW(rec.c_str(), nullptr);
-    CreateDirectoryW(boot.c_str(), nullptr);
-    CreateDirectoryW(scripts.c_str(), nullptr);
-    Hide(rec);  // 整个 SeedRecover 隐藏，不在资源管理器里晃眼
+    const std::wstring boot = RescuePayloadDir(dataDrive);
+    if (!MakeDirTree(boot)) {
+        log += "create rescue payload directory FAIL: " + W2U(boot) + "\n";
+        return false;
+    }
     bool ok = true;
     // B（2026-10-18）：CopyIfChanged = "内容一致就不写盘"，内含 A6 的复制后
     // CRC 校验（详见函数头注释）。
@@ -299,10 +323,8 @@ bool CopyBootFiles(const std::wstring& dataDrive, const std::wstring& exeDir,
                         boot + L"\\vmlinuz-zjrestore", log);
     ok &= CopyIfChanged(exeDir + L"\\bootfiles\\initramfs-zjrestore.cpio.gz",
                         boot + L"\\initramfs-zjrestore.cpio.gz", log);
-    ok &= CopyIfChanged(exeDir + L"\\bootfiles\\zjrestore-lite.sh",
-                        scripts + L"\\zjrestore-lite.sh", log);
     // 明文构建戳：diag/收集器可读，一眼核对盘上救援是哪一版
-    WriteTextFile(rec + L"\\rescue-build.txt",
+    WriteTextFile(boot + L"\\rescue-build.txt",
                   std::string(SEEDRECOVER_VERSION) + "\n");
     return ok;
 }
@@ -312,14 +334,25 @@ bool NeedsInstall(std::string& detail) {
     std::wstring drive = SystemDrive();
     bool hasRec = false, hasGrldr = false, hasMenu = false;
     if (!drive.empty()) {
-        DWORD a = GetFileAttributesW((drive + kRecoveryDir).c_str());
+        const std::wstring rescue = RescuePayloadDir(drive);
+        DWORD a = GetFileAttributesW(rescue.c_str());
+        const bool hasCanonicalPayload =
+            a != INVALID_FILE_ATTRIBUTES &&
+            (a & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+            GetFileAttributesW((rescue + L"\\vmlinuz-zjrestore").c_str()) !=
+                INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW((rescue +
+                                L"\\initramfs-zjrestore.cpio.gz").c_str()) !=
+                INVALID_FILE_ATTRIBUTES;
+        a = GetFileAttributesW((drive + kRecoveryDir).c_str());
         if (a == INVALID_FILE_ATTRIBUTES) {
             // LEGACY: old installs used \ZJRESTORE; count them as installed so
             // the delete entry is available during upgrade.
             a = GetFileAttributesW((drive + L"ZJ" L"RESTORE").c_str());
         }
-        hasRec = (a != INVALID_FILE_ATTRIBUTES) &&
-                 (a & FILE_ATTRIBUTE_DIRECTORY);
+        hasRec = hasCanonicalPayload ||
+                 ((a != INVALID_FILE_ATTRIBUTES) &&
+                  (a & FILE_ATTRIBUTE_DIRECTORY) != 0);
         a = GetFileAttributesW((drive + L"grldr.mbr").c_str());
         hasGrldr = (a != INVALID_FILE_ATTRIBUTES);
         a = GetFileAttributesW((drive + L"menu.lst").c_str());
@@ -387,13 +420,25 @@ bool RefreshBootLayerNames(const std::wstring& deployDrive,
     if (GetFileAttributesW(menu.c_str()) == INVALID_FILE_ATTRIBUTES) return true;
     bool dirty = !FileHasUtf8(menu, "title SeedRecover") ||
                  !FileHasUtf8(menu, "quiet loglevel=3") ||
-                 !FileHasUtf8(menu, "vga=0x345") ||
-                 !FileHasUtf8(menu, "zjentry=");
+                 !FileHasUtf8(menu, "fallback 1") ||
+                 !FileHasUtf8(menu, "setvbe 1024x768x32") ||
+                 !FileHasUtf8(menu, "zjentry=") ||
+                 !FileHasUtf8(menu, kBiosRescueKernelPath) ||
+                 !FileHasUtf8(menu, kBiosRescueInitrdPath);
     if (!dirty) return true;
+    // 升级时只刷新带本程序生成头的菜单。第三方 menu.lst 以及它旁边
+    // 的启动资产原样保留，不因刷新检查写入自己的载荷。
+    if (!FileHasUtf8(menu, "# SeedRecover GRUB4DOS menu (auto-generated)") &&
+        !FileHasUtf8(menu, "# SeedRecover GRUB4DOS menu") &&
+        !FileHasUtf8(menu, "# Nine" "Restore GRUB4DOS menu") &&
+        !FileHasUtf8(menu, "# Sys" "Recover GRUB4DOS menu")) {
+        return true;
+    }
     // 升级刷新时保留原有入口类型：旧 menu.lst 可能是一次性暂存写下的 temp。
     const bool temporary = FileHasUtf8(menu, "zjentry=temp");
     log += "boot layer refresh: legacy menu.lst on " +
            std::string(1, deployDrive[0]) + ":, rewriting names/cmdline\n";
+    if (!CopyBootFiles(deployDrive, exeDir, log)) return false;
     if (!WriteMenuLst(deployDrive, log, temporary)) return false;
     bool ok = true;
     ok &= (DeployGrldr(deployDrive, exeDir, log) == 2);
@@ -407,24 +452,35 @@ bool RefreshBootLayerNames(const std::wstring& deployDrive,
 }
 
 // PIT-243：还原后启动菜单自愈。BIOS 的启动项在 \Boot\BCD 里，救援层的 Linux
-// 改不了它；救援侧只把载荷（SeedRecover + grldr/mbr/menu.lst）写回新系统根，
-// 并留 <系统盘>\SeedRecover\menu-redeploy.txt（bcd=pending）。这里在 Windows
+// 改不了它；救援侧把载荷写回标准程序目录及卷根 grldr/mbr/menu.lst，
+// 并留 <系统盘>\Program Files\SeedRecover\menu-redeploy.txt（bcd=pending）。
+// 旧版 <系统盘>\SeedRecover\menu-redeploy.txt 仍兼容读取。这里在 Windows
 // 启动时把 BCD 条目补建：成功 → 标记改 bcd=done（下次启动删掉）；失败 → 保留
 // pending 并写日志，下次启动还能重试（失败必须留痕，PIT-243 第 3 条）。
 bool EnsureMenuAfterRestore(std::string& log) {
-    const std::wstring mark = SystemDrive() + L"SeedRecover\\menu-redeploy.txt";
-    HANDLE h = CreateFileW(mark.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
-                           OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return true;  // 没有"载荷被还原覆盖"这件事
-    char buf[512] = {0};
-    DWORD n = 0;
-    ReadFile(h, buf, sizeof(buf) - 1, &n, nullptr);
-    CloseHandle(h);
-    if (!strstr(buf, "bcd=pending")) {
-        if (strstr(buf, "bcd=done"))  // 已补装过，标记用完即删
-            DeleteFileW(mark.c_str());
-        return true;
+    const std::wstring newMark =
+        SystemDrive() + L"Program Files\\SeedRecover\\menu-redeploy.txt";
+    const std::wstring oldMark =
+        SystemDrive() + L"SeedRecover\\menu-redeploy.txt";
+    std::wstring mark;
+    bool foundPending = false;
+    for (const std::wstring& candidate : {newMark, oldMark}) {
+        HANDLE h = CreateFileW(candidate.c_str(), GENERIC_READ,
+                               FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                               FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (h == INVALID_HANDLE_VALUE) continue;
+        char buf[512] = {0};
+        DWORD n = 0;
+        ReadFile(h, buf, sizeof(buf) - 1, &n, nullptr);
+        CloseHandle(h);
+        if (strstr(buf, "bcd=pending")) {
+            mark = candidate;
+            foundPending = true;
+            break;
+        }
+        if (strstr(buf, "bcd=done")) DeleteFileW(candidate.c_str());
     }
+    if (!foundPending) return true;  // 没有“载荷被还原覆盖”这件事
     if (IsUefiFirmware()) {
         log += "menu-redeploy: UEFI (entry lives on ESP), marker ignored\n";
         return true;
@@ -469,7 +525,7 @@ bool RemoveBootLayer(std::string& log) {
         log += "boot references not fully removed; rescue files kept for retry\n";
         return false;
     }
-    // 2) 引导文件可能落在系统盘（新布局）或数据盘（旧布局）——两处都清。
+    // 2) 引导文件可能落在系统盘（标准程序目录）或数据盘（旧布局）——两处都清。
     //    只删除能证明属于本程序的文件：menu.lst 必须带生成头；grldr/mbr 必须
     //    与本包资产逐字节一致；SeedRecover 必须含本程序载荷/构建戳。第三方
     //    menu.lst 或同名文件保留并记日志，不再凭“根目录三件套”猜测归属。
@@ -504,6 +560,16 @@ bool RemoveBootLayer(std::string& log) {
                     log += "preserve non-owned " + std::string(1, (char)drive[0]) +
                            ":\\" + W2U(f) + "\n";
             }
+        }
+        // 新布局只清理产品目录里的救援载荷子树；程序、日志、插件与可见点库
+        // 继续留在同一个 Program Files\SeedRecover 根下，不因清引导项被删除。
+        const std::wstring rescue = RescuePayloadDir(drive);
+        if (GetFileAttributesW(rescue.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            if (RecoveryDirIsOurs(rescue))
+                ok &= RemoveTree(rescue);
+            else
+                log += "preserve non-owned rescue payload on " +
+                       std::string(1, (char)drive[0]) + ":\\\n";
         }
         for (const wchar_t* recName : {kRecoveryDir, L"ZJ" L"RESTORE"}) {
             const std::wstring rec = drive + recName;

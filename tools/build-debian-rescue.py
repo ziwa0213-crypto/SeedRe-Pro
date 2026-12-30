@@ -346,6 +346,7 @@ def main():
     for name, mode in (('init', 0o755), ('zjrestore-lite.sh', 0o755),
                        ('zjswap.sh', 0o755), ('zjswap-undo.sh', 0o755),
                        ('setup-swap.sh', 0o755), ('zjlog.sh', 0o755), ('zjtarget.sh', 0o755),
+                       ('zjbootdispatch.sh', 0o755), ('zj-plugin-complete.sh', 0o755),
                        ('ntfs-boot-code.bin', 0o644),
                        ('ntfs-boot-cont.bin', 0o644),
                        # B 引擎首启清理器：rescue 层投放到目标 Windows 的
@@ -368,6 +369,12 @@ def main():
         raise RuntimeError('zjlog: bootfiles/zjlog.sh missing (not packed)')
     if not os.path.exists(os.path.join(zj.STG, 'zjtarget.sh')):
         raise RuntimeError('target: shared identity helper missing (not packed)')
+    for helper in ('zjbootdispatch.sh', 'zj-plugin-complete.sh'):
+        if not os.path.exists(os.path.join(zj.STG, helper)):
+            raise RuntimeError('plugin boot: required helper missing from image: ' + helper)
+    with open(os.path.join(zj.STG, 'init'), encoding='utf-8') as fh:
+        if '. /zjbootdispatch.sh' not in fh.read():
+            raise RuntimeError('plugin boot: init does not source /zjbootdispatch.sh')
     for consumer in ('init', 'zjrestore-lite.sh'):
         with open(os.path.join(zj.STG, consumer), encoding='utf-8') as fh:
             if '. /zjtarget.sh' not in fh.read():

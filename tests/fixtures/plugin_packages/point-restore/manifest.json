@@ -1,0 +1,26 @@
+{
+  "schema": "seedre-plugin-manifest-1",
+  "id": "org.seedre.point-restore",
+  "display_name": {"en-US": "Point Restore"},
+  "publisher": "SeedRecover",
+  "version": "0.1.0",
+  "host_api": {"min": "1.0.0", "max_exclusive": "2.0.0"},
+  "platform": {"os": ["win10"], "arch": ["x64"]},
+  "roles": ["feature", "boot-provider"],
+  "entry": {
+    "kind": "process",
+    "path": "bin/host.exe",
+    "sha256": "208f777c20b4bc54d985c1da5135fb1b2e6212ba969980d78bffd6b18a5e984f",
+    "protocol": "seedre-plugin-ipc-1"
+  },
+  "capabilities": ["ui.commands", "boot.request"],
+  "data": {"root": "point-restore", "uninstall": "preserve"},
+  "boot": {
+    "job_schema": "point-job-1",
+    "payloads": [{
+      "id": "offline",
+      "path": "offline/point-restore.cpio.gz",
+      "sha256": "6f1a82f94ba44e641491d80f1f0eed5d8d36decc537994d123b60d60e9779fff"
+    }]
+  }
+}

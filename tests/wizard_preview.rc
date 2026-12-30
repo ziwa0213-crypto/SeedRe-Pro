@@ -3,6 +3,8 @@
 1 24 "wizard_preview.manifest"
 101 RCDATA "main.xml"
 102 RCDATA "en.lang"
+103 RCDATA "confirm.xml"
+104 RCDATA "passwd.xml"
 
 1 ICON "SeedRecover.ico"
 
@@ -17,6 +19,8 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "FileDescription", "SeedRe Standard - Sample data only\0"
+            VALUE "CompanyName", SEEDRECOVER_COMPANY
+            VALUE "InternalName", "SeedRe-Demo\0"
             VALUE "FileVersion", SEEDRECOVER_DISPLAY
             VALUE "ProductName", "SeedRe Standard Demo (unofficial)\0"
             VALUE "ProductVersion", SEEDRECOVER_DISPLAY

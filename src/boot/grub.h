@@ -1,11 +1,16 @@
 #pragma once
-// GRUB4DOS 当前部署：本次目标分区根的 grldr.mbr/grldr/menu.lst（隐藏）
-// + <部署分区>:\SeedRecover\{boot,scripts}\*（PIT-058/059）；日志按 LogBaseDir。
+// GRUB4DOS 当前部署：本次目标分区根必需的 grldr.mbr/grldr/menu.lst（隐藏）
+// + <部署分区>:\Program Files\SeedRecover\System\Rescue\*（PIT-058/059/332）；
+// 日志按 LogBaseDir。启动器受 GRUB4DOS 限制仍在根目录，内核与 initramfs
+// 不再另建 C:\SeedRecover。
 #include <string>
 
 namespace seedrecover {
 
 constexpr wchar_t kRecoveryDir[] = L"SeedRecover";
+
+// BIOS 部署盘上的救援载荷目录。GRUB4DOS 菜单中的空格用反斜杠转义。
+std::wstring RescuePayloadDir(const std::wstring& deployDrive);
 
 // 定位数据盘根目录（如 L"D:\\"），找不到返回空串。优先 D:，回退首个非系统固定盘。
 // avoidLetter（2026-10-18 Q1）：非 0 时跳过该盘符（还原时排除目标盘，防契约写进会被格式化的盘）。
@@ -27,7 +32,8 @@ int DeployGrldr(const std::wstring& deployDrive, const std::wstring& exeDir,
 bool WriteMenuLst(const std::wstring& deployDrive, std::string& log,
                   bool temporary = false);
 
-// 复制 vmlinuz/initramfs/restore.sh 到 <deployDrive>\SeedRecover\boot|scripts。
+// 复制 vmlinuz/initramfs 到
+// <deployDrive>\Program Files\SeedRecover\System\Rescue。
 bool CopyBootFiles(const std::wstring& deployDrive, const std::wstring& exeDir,
                    std::string& log);
 

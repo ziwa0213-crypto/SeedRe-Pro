@@ -182,26 +182,35 @@ inline WimPrecheckOutcome CheckWimStructure(unsigned long long fileSize,
     return out;
 }
 
-// 「完整系统镜像 vs 安装源/残镜像」判据（ops 的 0.7 + 0.8 合流）。
+// 还原镜像分类（ops 的 0.7 + 0.8 合流；2026-12-24 空分区/数据分区支持修订）。
 // 输入是**目录表查询结果**，不是文件名/大小：
 //   winloadKnown / systemKnown —— 查询本身是否成功（false = 查不了，如加密容器）
 //   hasWinload / hasSystemHive —— 镜像里是否真有
 //     \Windows\system32\winload.exe    （Win7+ 的加载器）
 //     \Windows\System32\config\SYSTEM  （目标系统的注册表）
-// 规则：**只有明确查到缺失才拒绝**；查询失败一律放行（由 wimlib/救援层兜底）。
-//   缺少 SYSTEM 的多是安装源镜像（install.wim/esd）或只含部分文件的合成镜像，
-//   这种镜像还原后必然 0xc000000f —— 真非系统镜像，必须拒（2026-10-06/11-06 实测）。
-enum class SystemImageKind {
-    kOk,
-    kNotWin7Plus,   // 没有 winload.exe：Vista 以前系统 / 安装源 / 残镜像
-    kNotRestorable, // 有 winload 但没有 config\SYSTEM：安装源 / 合成镜像
+// 规则：
+//   · winload + SYSTEM 都有（含查询失败无法判定的情况）→ 完整系统镜像，走系统还原；
+//   · 明确两者都没有 → 空分区/数据分区镜像，合法镜像，走数据分区方式就地还原
+//     （不得以“不是 Windows 系统镜像”为由拒绝备份或还原）；
+//   · 有 winload 无 SYSTEM → 安装源（install.wim/esd）或残缺 Windows，仍拒绝；
+//   · 有 SYSTEM 无 winload → Vista 以前或残缺 Windows 系统，仍拒绝。
+enum class RestoreImageKind {
+    kSystem,        // 完整 Windows 系统镜像（或目录表无法查询，按原语义放行）
+    kDataOrEmpty,   // 空分区/数据分区镜像：没有 Windows 加载器与系统注册表
+    kNotWin7Plus,   // 有 SYSTEM 没有 winload：旧系统 / 残缺系统
+    kNotRestorable, // 有 winload 没有 SYSTEM：安装源 / 合成残缺镜像
 };
 
-inline SystemImageKind ClassifySystemImage(bool winloadKnown, bool hasWinload,
-                                           bool systemKnown, bool hasSystemHive) {
-    if (winloadKnown && !hasWinload) return SystemImageKind::kNotWin7Plus;
-    if (systemKnown && !hasSystemHive) return SystemImageKind::kNotRestorable;
-    return SystemImageKind::kOk;
+inline RestoreImageKind ClassifyRestoreImage(bool winloadKnown, bool hasWinload,
+                                             bool systemKnown, bool hasSystemHive) {
+    if (winloadKnown && !hasWinload) {
+        if (systemKnown && hasSystemHive)
+            return RestoreImageKind::kNotWin7Plus;
+        return RestoreImageKind::kDataOrEmpty;
+    }
+    if (systemKnown && !hasSystemHive)
+        return RestoreImageKind::kNotRestorable;
+    return RestoreImageKind::kSystem;
 }
 
 }  // namespace seedrecover

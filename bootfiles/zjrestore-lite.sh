@@ -1663,16 +1663,30 @@ fi
 # Linux 侧改不了 → 落 menu-redeploy.txt，Windows 侧启动时自动重装（见
 # ops_staged_menu.cpp EnsureMenuAfterRestore）。
 BOOT_STASH=/tmp/zj_bootstash
+BOOT_STASH_LAYOUT=          # new | legacy
 MENU_REDEPLOY=skip          # skip|stashed|payload-ok|payload-failed|no-payload
 
 zj_boot_stash(){ # $1 = 已挂载的目标根（**擦盘前**调用：此刻载荷还在）
-    if [ ! -d "$1/SeedRecover" ]; then
+    _src_new="$1/Program Files/SeedRecover/System/Rescue"
+    _src_old="$1/SeedRecover"
+    BOOT_STASH_LAYOUT=
+    if [ -f "$_src_new/vmlinuz-zjrestore" ] && \
+       [ -f "$_src_new/initramfs-zjrestore.cpio.gz" ]; then
+        BOOT_STASH_LAYOUT=new
+        _stash_src=$_src_new
+    elif [ -f "$_src_old/boot/vmlinuz-zjrestore" ] && \
+         [ -f "$_src_old/scripts/zjrestore-lite.sh" ]; then
+        BOOT_STASH_LAYOUT=legacy
+        _stash_src=$_src_old
+    else
         say "MENU: no payload on target root; nothing to stash"
         MENU_REDEPLOY=no-payload
         return 0
     fi
     say2 "正在保存启动菜单, 请稍候..." "Saving the boot menu, please wait..."
-    _need=$(du -sk "$1/SeedRecover" 2>/dev/null | awk '{print $1}')
+    # 新布局只收 System\Rescue 中的几十 MB 启动载荷，绝不把同一程序目录下
+    # 数 GB/数十 GB 的可见点库一起读进内存。
+    _need=$(du -sk "$_stash_src" 2>/dev/null | awk '{print $1}')
     _free=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo 2>/dev/null)
     # 需要：载荷大小 + 64MB 余量（RAM 盘本身就是内存，写回时还要再占一份）
     # 单位必须都是 KB：du -sk 是 KB，/proc/meminfo 的 MemAvailable 也是 KB。
@@ -1686,7 +1700,21 @@ zj_boot_stash(){ # $1 = 已挂载的目标根（**擦盘前**调用：此刻载�
     fi
     rm -rf "$BOOT_STASH"
     mkdir -p "$BOOT_STASH" || { MENU_REDEPLOY=payload-failed; return 0; }
-    if cp -a "$1/SeedRecover" "$BOOT_STASH/" 2>/tmp/zjstash.err; then
+    if [ "$BOOT_STASH_LAYOUT" = new ]; then
+        mkdir -p "$BOOT_STASH/Program Files/SeedRecover/System" \
+                 2>/tmp/zjstash.err || {
+            MENU_REDEPLOY=payload-failed
+            return 0
+        }
+        cp -a "$_stash_src" \
+              "$BOOT_STASH/Program Files/SeedRecover/System/" \
+             2>/tmp/zjstash.err
+        _stash_rc=$?
+    else
+        cp -a "$_stash_src" "$BOOT_STASH/" 2>/tmp/zjstash.err
+        _stash_rc=$?
+    fi
+    if [ "$_stash_rc" -eq 0 ]; then
         for _bf in grldr grldr.mbr menu.lst; do
             [ -f "$1/$_bf" ] && cp "$1/$_bf" "$BOOT_STASH/" 2>>/tmp/zjstash.err
         done
@@ -1703,23 +1731,61 @@ zj_boot_redeploy(){ # $1 = 已挂载的新系统根（bootfix 段挂载后调用
     _t="$1"
     say2 "正在恢复启动菜单, 请稍候..." "Restoring the boot menu, please wait..."
     _st=no-payload
-    if [ -f "$_t/grldr.mbr" ] && [ -f "$_t/menu.lst" ] && [ -d "$_t/SeedRecover" ]; then
+    _new_res="$_t/Program Files/SeedRecover/System/Rescue"
+    _old_root="$_t/SeedRecover"
+    if [ "$BOOT_STASH_LAYOUT" = new ]; then
+        _markdir="$_t/Program Files/SeedRecover"
+    elif [ "$BOOT_STASH_LAYOUT" = legacy ]; then
+        _markdir="$_old_root"
+    else
+        _markdir=
+    fi
+    if [ -f "$_t/grldr.mbr" ] && [ -f "$_t/menu.lst" ] && \
+       [ -f "$_new_res/vmlinuz-zjrestore" ] && \
+       [ -f "$_new_res/initramfs-zjrestore.cpio.gz" ]; then
         # 载荷铺在非目标盘（数据盘）→ 还原没动它，无需再拷
         say "MENU: payload survived on another volume; skip copy"
         _st=payload-ok
-    elif [ -d "$BOOT_STASH/SeedRecover" ]; then
-        mkdir -p "$_t/SeedRecover" 2>/dev/null
-        cp -a "$BOOT_STASH/SeedRecover/." "$_t/SeedRecover/" 2>/tmp/zjrd.err
+        _markdir="$_t/Program Files/SeedRecover"
+    elif [ "$BOOT_STASH_LAYOUT" = new ] && \
+         [ -d "$BOOT_STASH/Program Files/SeedRecover/System/Rescue" ]; then
+        mkdir -p "$_new_res" 2>>/tmp/zjrd.err
+        cp -a "$BOOT_STASH/Program Files/SeedRecover/System/Rescue/." \
+              "$_new_res/" 2>/tmp/zjrd.err
         for _bf in grldr grldr.mbr menu.lst; do
             [ -f "$BOOT_STASH/$_bf" ] && cp "$BOOT_STASH/$_bf" "$_t" 2>>/tmp/zjrd.err
         done
         sync
         if [ -f "$_t/grldr.mbr" ] && [ -f "$_t/menu.lst" ] && \
-           [ -f "$_t/SeedRecover/boot/vmlinuz-zjrestore" ]; then
-            say "MENU: payload restored to new root (SeedRecover + grldr/mbr/menu.lst)"
+           [ -f "$_new_res/vmlinuz-zjrestore" ] && \
+           [ -f "$_new_res/initramfs-zjrestore.cpio.gz" ]; then
+            say "MENU: payload restored to Program Files (Rescue + grldr/mbr/menu.lst)"
             _st=payload-ok
+            _markdir="$_t/Program Files/SeedRecover"
         else
             say "MENU: ERROR payload restore incomplete: $(head -1 /tmp/zjrd.err 2>/dev/null)"
+            _st=payload-failed
+        fi
+    elif [ -f "$_t/grldr.mbr" ] && [ -f "$_t/menu.lst" ] && \
+         [ -f "$_old_root/boot/vmlinuz-zjrestore" ]; then
+        say "MENU: legacy payload survived; skip copy"
+        _st=payload-ok
+        _markdir="$_old_root"
+    elif [ "$BOOT_STASH_LAYOUT" = legacy ] && \
+         [ -d "$BOOT_STASH/SeedRecover" ]; then
+        mkdir -p "$_old_root" 2>/dev/null
+        cp -a "$BOOT_STASH/SeedRecover/." "$_old_root/" 2>/tmp/zjrd.err
+        for _bf in grldr grldr.mbr menu.lst; do
+            [ -f "$BOOT_STASH/$_bf" ] && cp "$BOOT_STASH/$_bf" "$_t" 2>>/tmp/zjrd.err
+        done
+        sync
+        if [ -f "$_t/grldr.mbr" ] && [ -f "$_t/menu.lst" ] && \
+           [ -f "$_old_root/boot/vmlinuz-zjrestore" ]; then
+            say "MENU: legacy payload restored to old root"
+            _st=payload-ok
+            _markdir="$_old_root"
+        else
+            say "MENU: ERROR legacy payload restore incomplete: $(head -1 /tmp/zjrd.err 2>/dev/null)"
             _st=payload-failed
         fi
     else
@@ -1732,13 +1798,18 @@ zj_boot_redeploy(){ # $1 = 已挂载的新系统根（bootfix 段挂载后调用
         MENU_REDEPLOY=no-payload
         return 0
     fi
-    mkdir -p "$_t/SeedRecover" 2>/dev/null
+    if [ -n "$_markdir" ]; then
+        mkdir -p "$_markdir" 2>>/tmp/zjrd.err
+    else
+        _markdir="$_old_root"
+        mkdir -p "$_markdir" 2>>/tmp/zjrd.err
+    fi
     if {
         printf 'state=%s\r\n' "$_st"
         printf 'bcd=pending\r\n'
         printf 'build=%s\r\n' "$(cat /zjrescue-version 2>/dev/null)"
         printf 'time=%s\r\n' "$(date '+%F %T')"
-    } > "$_t/SeedRecover/menu-redeploy.txt" 2>/tmp/zjrd.err; then
+    } > "$_markdir/menu-redeploy.txt" 2>/tmp/zjrd.err; then
         say "MENU: BCD entry pending (auto-reinstall on next Windows start)"
     else
         say "MENU: ERROR cannot write menu-redeploy.txt (BCD entry stays missing)"
@@ -2207,7 +2278,7 @@ STAGE=1
 fi # end engine != swap (B-engine prepare+apply)
 
 # ── B 引擎首启清理（PIT-170 边界）：Linux 侧不能写离线 RunOnce，
-#    改为把 zj-restore-boot.exe 放进目标 ProgramData，并在“所有用户”启动
+#    改为把 zj-restore-boot.exe 放进目标产品目录 SeedRecover\State，并在“所有用户”启动
 #    文件夹放一个 cmd；首次登录时自动删除临时引导项（会请求一次 UAC）。
 #    A 引擎已在 Windows 侧注入 RunOnce，不走这里。
 if [ "$ENGINE" = "block" ] && [ -f /zj-restore-boot.exe ]; then
@@ -2218,15 +2289,15 @@ if [ "$ENGINE" = "block" ] && [ -f /zj-restore-boot.exe ]; then
     if timeout 60 mount -t ntfs3 "$TARGET_DEV" "$BCM" 2>/tmp/zjbc.err \
        || ntfs-3g -o force "$TARGET_DEV" "$BCM" 2>>/tmp/zjbc.err \
        || mnt_dev "$TARGET_DEV" "$BCM"; then
-        mkdir -p "$BCM/ProgramData/SeedRecover" \
+        mkdir -p "$BCM/SeedRecover/State" \
                  "$BCM/ProgramData/Microsoft/Windows/Start Menu/Programs/Startup"
-        cp /zj-restore-boot.exe "$BCM/ProgramData/SeedRecover/zj-restore-boot.exe" \
+        cp /zj-restore-boot.exe "$BCM/SeedRecover/State/zj-restore-boot.exe" \
            2>/tmp/zjbc.err
         cat > "$BCM/ProgramData/Microsoft/Windows/Start Menu/Programs/Startup/SeedRecover-RestoreBoot.cmd" <<'ZJCM'
 @echo off
-if exist "%ProgramData%\SeedRecover\boot-cleanup.done" goto done
-"%ProgramData%\SeedRecover\zj-restore-boot.exe"
-if exist "%ProgramData%\SeedRecover\boot-cleanup.done" del "%~f0"
+if exist "%SystemDrive%\SeedRecover\State\boot-cleanup.done" goto done
+"%SystemDrive%\SeedRecover\State\zj-restore-boot.exe"
+if exist "%SystemDrive%\SeedRecover\State\boot-cleanup.done" del "%~f0"
 goto :eof
 :done
 del "%~f0"
@@ -2234,11 +2305,11 @@ ZJCM
         # PIT-211：改计算机名（B 引擎只能等新系统首次登录时由助手落地）
         _newname=$(get_task new_computer_name)
         if [ -n "$_newname" ]; then
-            printf '%s\n' "$_newname" > "$BCM/ProgramData/SeedRecover/computer-name.txt"
+            printf '%s\n' "$_newname" > "$BCM/SeedRecover/State/computer-name.txt"
             say "computer name: $_newname (applied by first-boot helper)"
         fi
         sync
-        if [ -s "$BCM/ProgramData/SeedRecover/zj-restore-boot.exe" ] && \
+        if [ -s "$BCM/SeedRecover/State/zj-restore-boot.exe" ] && \
            [ -s "$BCM/ProgramData/Microsoft/Windows/Start Menu/Programs/Startup/SeedRecover-RestoreBoot.cmd" ]; then
             say "boot cleanup: deployed (A-engine-style helper via startup folder)"
         else
@@ -2546,13 +2617,13 @@ disable_staged_entry(){
     _dm=/tmp/zj_disarm
     mkdir -p "$_dm" || return 0
     if mnt_dev "$_de" "$_dm"; then
-        if [ -f "$_dm/EFI/SeedRecover/vmlinuz-zjtemp.efi" ]; then
-            if rm -f "$_dm/EFI/SeedRecover/vmlinuz-zjtemp.efi"; then
-                sync
-                say "staged boot entry disarmed (temp kernel removed)"
-            else
-                say "WARN: cannot remove temp kernel (read-only ESP?)"
-            fi
+        disarm_temp_kernel_at "$_dm" temp
+        _da_rc=$?
+        if [ "$_da_rc" -eq 10 ]; then
+            sync
+            say "staged boot entry disarmed (temp kernel removed)"
+        elif [ "$_da_rc" -ne 0 ]; then
+            say "WARN: cannot remove temp kernel (read-only ESP?)"
         fi
         umount "$_dm"
     fi

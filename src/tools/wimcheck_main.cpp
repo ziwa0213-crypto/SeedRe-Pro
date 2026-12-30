@@ -329,7 +329,7 @@ int main() {
     seedrecover::InitI18n(langArg.empty() ? nullptr : langArg.c_str());
 
     std::printf("SeedRecover \xC2\xB7 %s %s\n", T(Tr(L"镜像检查")).c_str(),
-                SEEDRECOVER_VERSION);
+                SEEDRECOVER_DISPLAY);
 
     if (!badArg.empty()) {
         std::printf("\n%s: %s\n", T(Tr(L"未知选项")).c_str(),

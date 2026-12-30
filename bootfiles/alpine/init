@@ -157,14 +157,18 @@ done
 # 起来后的第一段代码：在动任何分区之前，先往 ESP 的 EFI/SeedRecover 追加一行带
 # 时间戳的 entry-started 标记。之后即便镜像/日志面全部挂不上（日志只落在内存），
 # 也能证明"进过救援层"——把"固件没加载 / 内核没起" 和 "起来了卡后段" 分开。
-# 任何一步失败都静默跳过，绝不阻塞启动（这里只读挂载点探测 + 一次 append）。
+# 标记写入失败不阻塞启动；但一次性临时内核移除失败必须停住，
+# 否则下一轮重启仍会被同一置顶启动项重新拉回救援。
+. /zjtarget.sh || { say "ERROR: target identity helper missing"; exit 1; }
 mark_entry_started(){
     [ -d /sys/firmware/efi ] || return 0
     _ml=/tmp/zj_entry_marker.log
+    _mark_disarm_failed=0
     # N8（2026-11-07）：记录"从哪种入口进来"（menu=常驻菜单 / temp=一次性还原）。
     # Direct(BIOS/无 SB) 模式由内核命令行带 zjentry=；SB(grub) 模式没有逐项命令行，
     # 由安装侧写 EFI/SeedRecover/entry-kind.txt。
     _ek=$(tr ' ' '\n' < /proc/cmdline | sed -n 's/^zjentry=//p' | head -n 1)
+    _ek_cmd=$_ek
     for _dd in /dev/nvme*n*p* /dev/sd*[0-9] /dev/vd*[0-9] /dev/mmcblk*p*; do
         [ -b "$_dd" ] || continue
         _dt=$(timeout 10 blkid -s TYPE -o value "$_dd" 2>>"$_ml")
@@ -172,10 +176,26 @@ mark_entry_started(){
         mkdir -p /tmp/zj_espmark 2>>"$_ml"
         if timeout 10 mount -t vfat -o rw "$_dd" /tmp/zj_espmark 2>>"$_ml"; then
             if [ -d /tmp/zj_espmark/EFI/SeedRecover ]; then
-                if [ -z "$_ek" ]; then
-                    _ek=$(head -n 1 /tmp/zj_espmark/EFI/SeedRecover/entry-kind.txt 2>>"$_ml" | tr -d '\r')
+                _ek_local=$_ek_cmd
+                if [ -z "$_ek_local" ]; then
+                    _ek_local=$(head -n 1 /tmp/zj_espmark/EFI/SeedRecover/entry-kind.txt 2>>"$_ml" | tr -d '\r')
                 fi
-                [ -n "$_ek" ] && echo "$_ek" > /tmp/zj-entry-kind 2>>"$_ml"
+                # The compact Debian-prefix GRUB config is shared by Menu and
+                # Temp boot entries.  A grub entry always consumes/disarms the
+                # independent Temp chain while leaving Menu untouched.
+                _disarm_kind=$_ek_local
+                [ "$_disarm_kind" = "grub" ] && _disarm_kind=temp
+                disarm_temp_kernel_at /tmp/zj_espmark "$_disarm_kind"
+                _disarm_rc=$?
+                if [ "$_disarm_rc" -eq 10 ]; then
+                    sync 2>>"$_ml"
+                    say "staged boot entry disarmed (temp kernel removed: $_dd)"
+                elif [ "$_disarm_rc" -ne 0 ]; then
+                    say "ERROR: cannot disarm temporary rescue loader on $_dd"
+                    _mark_disarm_failed=1
+                fi
+                [ -n "$_ek_local" ] && echo "$_ek_local" > /tmp/zj-entry-kind 2>>"$_ml"
+                if [ -z "$_ek" ] && [ -n "$_ek_local" ]; then _ek=$_ek_local; fi
                 _mf=/tmp/zj_espmark/EFI/SeedRecover/entry-started.txt
                 {
                     printf '%s entry-started kernel=%s build=%s boot=%s entry=%s\n' \
@@ -200,12 +220,20 @@ mark_entry_started(){
         ZJENTRY=$(cat /tmp/zj-entry-kind)
         [ -n "$ZJENTRY" ] && export ZJENTRY
     fi
+    [ "$_mark_disarm_failed" = 0 ] || return 1
     return 0
 }
 # BIOS 没有 EFI 入口标记文件：cmdline 的 zjentry= 是入口类型的唯一来源。
 _ek0=$(tr ' ' '\n' < /proc/cmdline 2>>/tmp/zj_entry.err | sed -n 's/^zjentry=//p' | head -n 1)
 [ -n "$_ek0" ] && printf '%s\n' "$_ek0" > /tmp/zj-entry-kind
 mark_entry_started
+_mark_rc=$?
+if [ "$_mark_rc" -ne 0 ]; then
+    say "ERROR: temporary boot kernel could not be disarmed; refusing to continue to prevent a boot loop"
+    sync
+    poweroff -f || halt -f
+    exit 1
+fi
 # 无论 EFI/BIOS，入口类型都在这里导出给后面的常驻菜单判断。
 if [ -r /tmp/zj-entry-kind ]; then
     ZJENTRY=$(cat /tmp/zj-entry-kind)
@@ -373,7 +401,57 @@ dev_offset_sectors(){
     [ -n "$_st" ] && { echo $((_st * 512)); return 0; }
     return 1
 }
-. /zjtarget.sh || { say "ERROR: target identity helper missing"; exit 1; }
+# Plugin Boot Broker dispatch runs before the core restore-task scan. No
+# journal means the existing restore flow is unchanged. A present but invalid
+# journal fails closed before any target write or core task execution.
+. /zjbootdispatch.sh || { say "ERROR: plugin boot dispatcher missing"; exit 1; }
+save_plugin_boot_error(){
+    _sbe_m=/tmp/zj_plugin_err_esp
+    _sbe_err=/tmp/zj_plugin_error.log
+    _sbe_saved=0
+    mkdir -p "$_sbe_m" 2>>"$_sbe_err" || return 0
+    for _sbe_dev in /dev/nvme*n*p* /dev/sd*[0-9] /dev/vd*[0-9] /dev/mmcblk*p*; do
+        [ -b "$_sbe_dev" ] || continue
+        _sbe_fs=$(timeout 10 blkid -s TYPE -o value "$_sbe_dev" 2>>"$_sbe_err")
+        case "$_sbe_fs" in vfat|fat|fat32|msdos) ;; *) continue ;; esac
+        if timeout 10 mount -t vfat -o rw "$_sbe_dev" "$_sbe_m" 2>>"$_sbe_err"; then
+            if [ -d "$_sbe_m/EFI/SeedRecover" ]; then
+                mkdir -p "$_sbe_m/EFI/SeedRecover/logs" 2>>"$_sbe_err"
+                _sbe_log="$_sbe_m/EFI/SeedRecover/logs/plugin-boot-error.txt"
+                {
+                    printf '%s plugin boot rejected: %s\n' \
+                        "$(date '+%F %T')" "${ZJ_BOOT_ERROR:-unknown}"
+                    [ -f /tmp/zj-boot-dispatch.err ] && \
+                        tail -n 80 /tmp/zj-boot-dispatch.err
+                } >> "$_sbe_log" 2>>"$_sbe_err"
+                _sbe_lines=$(wc -l < "$_sbe_log" 2>>"$_sbe_err" | tr -d ' \r\n')
+                if [ "${_sbe_lines:-0}" -gt 240 ]; then
+                    tail -n 240 "$_sbe_log" > /tmp/zj_plugin_err_new 2>>"$_sbe_err" &&
+                        mv /tmp/zj_plugin_err_new "$_sbe_log" 2>>"$_sbe_err"
+                fi
+                sync 2>>"$_sbe_err"
+                _sbe_saved=1
+            fi
+            umount "$_sbe_m" 2>>"$_sbe_err" || true
+        fi
+    done
+    rmdir "$_sbe_m" 2>>"$_sbe_err" || true
+    [ "$_sbe_saved" = 1 ]
+}
+zj_boot_dispatch
+_plugin_boot_rc=$?
+if [ "$_plugin_boot_rc" -ne 0 ]; then
+    say2 "瞬间还原任务启动失败, 系统没有被修改." \
+         "Instant Restore could not start. The system was not modified."
+    say2 "请等待 30 秒自动关机后重新开机; 如果再次出现, 请在 Windows 中提交反馈." \
+         "This PC will power off in 30 seconds; power it on again, then send feedback from Windows."
+    save_plugin_boot_error || say "WARN: plugin boot error report was not written to ESP"
+    logonly "PLUGIN_BOOT_REJECTED: ${ZJ_BOOT_ERROR:-unknown}"
+    sync
+    sleep 30
+    poweroff -f || reboot -f || halt -f
+    exit 1
+fi
 # GUID/GPT/identity functions are shared with zjrestore-lite.sh (PIT-269).
 # GUID 归一化（全项目唯一口径）：去花括号、连字符、空白，转小写。
 # 三个来源的书写各不相同：Windows 写 {XXXXXXXX-XXXX-...}、blkid 带连字符（大小写
@@ -1424,7 +1502,7 @@ triage_incomplete_new(){
 }
 
 # N20 批2（④，A 但范围锁死）：回滚成功后，在旧系统根写"上次任务未完成"标记。
-# **只写这一个文件**：<根>\ProgramData\SysRecover\last-task-unfinished.txt
+# **只写这一个文件**：<根>\SeedRecover\State\last-task-unfinished.txt
 # （三行 status/when/action）；GUI 读到即删（src/app/pending_task.cpp）。
 # 不写注册表、不新增/修改启动项或服务。挂载/写入失败只 WARN，不阻塞回滚。
 mark_pending_task(){
@@ -1438,7 +1516,7 @@ mark_pending_task(){
         say "WARN: cannot mount $_mk to write pending-task marker"
         return 1
     fi
-    _md=/tmp/zj_pend/ProgramData/SeedRecover
+    _md=/tmp/zj_pend/SeedRecover/State
     if mkdir -p "$_md" 2>>/tmp/zj_n20.err; then
         {
             echo "status=unfinished"
@@ -1447,7 +1525,7 @@ mark_pending_task(){
         } > "$_md/last-task-unfinished.txt" 2>>/tmp/zj_n20.err || \
             say "WARN: cannot write pending-task marker on $_mk"
     else
-        say "WARN: cannot create ProgramData/SeedRecover on $_mk"
+        say "WARN: cannot create SeedRecover/State on $_mk"
     fi
     sync
     umount /tmp/zj_pend

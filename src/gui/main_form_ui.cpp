@@ -79,6 +79,7 @@ void CMainForm::OpenTask(Task task) {
     m_flow.busy=false;
     m_staged=false;
     m_partial=false;
+    m_restoreDataImage=false;
     m_resultPath.clear();
     m_flow.open(task);
     if (m_defaultPart>=0) {
@@ -181,6 +182,9 @@ wizard::View CMainForm::WizardView() {
     v.path=m_backupMode ? wizard::outputPath(m_backupPath,v.encrypted,v.format) : m_wimPath;
     v.completed=m_flow.page==Page::Result;
     v.partial=m_partial;
+    v.dataImage=v.completed && !m_backupMode && !v.bootOnly && m_restoreDataImage;
+    v.hotkey=m_hotkeyName;
+    if (v.dataImage) v.silent=false;
     v.staged=m_staged;
     if (m_flow.page==Page::Result && !m_resultPath.empty()) v.path=m_resultPath;
     v.status=m_lastStatus;
