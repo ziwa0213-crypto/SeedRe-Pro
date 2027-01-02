@@ -3,6 +3,51 @@
 # Definitions only; sourcing never mounts, writes disks, or creates files.
 GPT_ERR=${GPT_ERR:-/tmp/zj-gpt.err}
 
+# PIT-197: a temporary UEFI boot entry is promoted to BootOrder[0].  The old
+# layout pointed at vmlinuz-zjtemp.efi; the compact GRUB layout uses the
+# independent EFI/SeedRecover/Temp/shimx64.efi chain.  Either one must become
+# non-loadable as soon as rescue starts, before normal restore or plugin
+# dispatch can take over and never return.  The permanent Menu chain and
+# product-directory kernel are never touched.  Return 0 when nothing needed
+# removal, 10 when a temporary loader was removed, and 1 when removal failed.
+disarm_temp_kernel_at() {
+    [ "${2:-}" = "temp" ] || return 0
+    _dt_removed=0
+    _dt_failed=0
+    _dt_esp=$1
+    _dt_tmp="$_dt_esp/EFI/SeedRecover/Temp"
+    if [ -L "$_dt_tmp" ]; then
+        _dt_failed=1
+    elif [ -d "$_dt_tmp" ]; then
+        for _dt_name in shimx64.efi grubx64.efi grub.cfg; do
+            _dt_file="$_dt_tmp/$_dt_name"
+            [ -e "$_dt_file" ] || continue
+            if [ ! -f "$_dt_file" ] || [ -L "$_dt_file" ]; then
+                _dt_failed=1
+                continue
+            fi
+            rm -f "$_dt_file" || _dt_failed=1
+            if [ ! -e "$_dt_file" ]; then
+                _dt_removed=1
+            else
+                _dt_failed=1
+            fi
+        done
+    elif [ -e "$_dt_tmp" ]; then
+        _dt_failed=1
+    fi
+    _dt_legacy="$_dt_esp/EFI/SeedRecover/vmlinuz-zjtemp.efi"
+    if [ -L "$_dt_legacy" ] || { [ -e "$_dt_legacy" ] && [ ! -f "$_dt_legacy" ]; }; then
+        _dt_failed=1
+    elif [ -f "$_dt_legacy" ]; then
+        rm -f "$_dt_legacy" || _dt_failed=1
+        if [ ! -e "$_dt_legacy" ]; then _dt_removed=1; else _dt_failed=1; fi
+    fi
+    [ "$_dt_failed" = 0 ] || return 1
+    [ "$_dt_removed" = 0 ] || return 10
+    return 0
+}
+
 guid_norm(){
     printf '%s' "${1:-}" | tr -d '{}' | tr -d '[:space:]-' | tr 'A-Z' 'a-z'
 }

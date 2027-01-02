@@ -31,6 +31,16 @@ bool IsWin7X86Image(int osMajor, int osMinor, bool is64);
 std::wstring BackupSourceRoot(const std::vector<PartitionInfo>& parts,
                               int selectedIndex);
 
+// 备份源提醒用（不阻断备份）：卷根下是否有完整的 Windows 系统文件
+// （\Windows\System32\winload.exe 与 \Windows\System32\config\SYSTEM）。
+// kNotWindowsSystem 可能是空分区或纯数据分区；GUI/CLI 仍允许用户确认后备份，
+// 仅提醒该镜像是空/数据分区镜像、不能作为 Windows 系统盘启动。
+enum class BackupSourceNotice {
+    kWindowsSystem,
+    kNotWindowsSystem,
+};
+BackupSourceNotice ClassifyBackupSourceNotice(const std::wstring& root);
+
 // 路径后缀决定容器格式；.wim 的中/快两档必须保留用户已有选择。
 // 返回值与 GUI 格式下拉一致：0=ESD，1=WIM 中，2=WIM 快。
 int BackupFormatForPath(const std::wstring& path, int currentFormat);

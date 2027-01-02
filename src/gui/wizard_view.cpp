@@ -73,14 +73,14 @@ std::wstring View::settings(Task t) const {
         if (append()) appendText(Tr(L"追加时间点"));
         if (method==1 || method==4) appendText(Tr(L"离线备份"));
         if (reboot()) appendText(Tr(L"重启后备份"));
-        appendText(format==0?Tr(L"ESD 省空间"):format==1?Tr(L"WIM 均衡"):Tr(L"WIM 速度优先"));
+        appendText(format==0?Tr(L"ESD 省空间"):format==1?Tr(L"WIM 均衡"):Tr(L"WIM 速度优先（默认）"));
         if (encrypted) appendText(Tr(L"密码保护"));
         if (esp) appendText(L"ESP");
         if (cap && !reboot()) appendText(L"CPU "+std::to_wstring(cap)+L"%");
         if (silent && !reboot()) appendText(Tr(L"不提示完成"));
     } else if (bootOnly) appendText(Tr(L"只添加开机恢复入口"));
     else {
-        if (silent) appendText(Tr(L"跳过确认，必要时自动重启"));
+        if (silent) appendText(Tr(L"系统镜像免确认，按需重启"));
         if (verify) appendText(Tr(L"完整校验"));
         if (universal) appendText(Tr(L"适配其他电脑"));
         if (out.empty()) appendText(completed?Tr(L"默认设置"):Tr(L"默认设置，执行前再次确认"));
@@ -90,8 +90,8 @@ std::wstring View::settings(Task t) const {
 std::wstring View::details(Task t) const {
     if (t==Task::Quick) {
         std::wstring info=part+L"\n"+partDetail+L"\n"+quickVolumes+L"\n\n";
-        info+=std::wstring(Tr(L"新分区"))+L"    "+quickLayout+L"\n";
-        info+=L"ISO    "+path+L"\n"+image;
+        info+=std::wstring(Tr(L"目标分区"))+L"    "+quickLayout+L"\n";
+        info+=std::wstring(Tr(L"PE 镜像"))+L"    "+path+L"\n"+image;
         return info;
     }
     const bool backup=t==Task::Backup;
@@ -166,7 +166,7 @@ Item row(const State& state, const View& v, int index) {
             {1,L"file",Tr(L"打包诊断日志"),Tr(L"保存到桌面，分享前请检查其中的电脑和文件信息")},
             {8,L"backup",Tr(L"把本程序打包成单文件"),v.portable?Tr(L"当前已经是单文件版"):Tr(L"将程序和所需文件合并到一个 EXE"),!v.portable},
             {9,L"folder",Tr(L"把本程序解压到文件夹"),!v.portable?Tr(L"当前已经是文件夹版"):Tr(L"分开保存程序、恢复环境和驱动目录"),v.portable},
-            none
+            {27,L"tool",Tr(L"管理功能包"),Tr(L"安装、验证、启用或卸载功能包")}
         };
         return items[index];
     }
@@ -176,7 +176,8 @@ Item row(const State& state, const View& v, int index) {
             {21,L"delete",Tr(L"删除保留的旧系统"),v.retained?Tr(L"删除后将无法再通过它返回旧系统"):v.bootKnown?
              Tr(L"没有检测到可删除的旧系统"):Tr(L"正在检查旧系统…"),v.retained,true},
             {16,L"delete",Tr(L"删除本程序"),Tr(L"查看将要移除的程序文件、日志和快捷方式"),true,true},
-            none,none
+            {28,L"delete",Tr(L"清空整个硬盘并重新分区"),Tr(L"删除所选硬盘的全部分区和文件。此操作无法撤销。"),true,true},
+            none
         };
         return items[index];
     }
@@ -189,11 +190,10 @@ std::wstring hint(const State& f, const View& v) {
     if (v.demo) return Tr(L"这里只使用示例数据，不会操作真实分区或重启。");
     if (f.inTask() && f.task==Task::Quick) {
         if(f.page==Page::File) return v.demo?Tr(L"示例数据，不会读取镜像或操作真实硬盘。"):
-            !v.pe?Tr(L"在 PE 中打开本程序，才能清空硬盘并安装。"):
-            v.quickPrepared?Tr(L"请选好 Windows 版本，再选择要清空的硬盘。"):
-            Tr(L"仅使用可信来源的 ISO。读取版本不会清空硬盘。");
-        if(f.page==Page::Partition) return Tr(L"已排除 USB 设备、镜像所在盘和无法确认身份的硬盘。");
-        if(f.page==Page::Review) return Tr(L"继续后仍需最后确认。取消不会清空硬盘。");
+            !v.pe?Tr(L"在 PE 中打开本程序，才能自动读取安装镜像并格式化分区。"):
+            Tr(L"程序会自动读取 PE 中的系统镜像。");
+        if(f.page==Page::Partition) return Tr(L"请选择要格式化的盘符，其他分区会保留。");
+        if(f.page==Page::Review) return Tr(L"继续后仍需最后确认。取消不会格式化目标分区。");
     }
     const bool bak=f.task==Task::Backup;
     switch (f.page) {
@@ -287,8 +287,8 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
     if (f.inTask()) {
         text(L"TaskName",taskTitle(v.bootOnly ? Task::Boot : f.task));
         text(L"StepRail",std::to_wstring(f.step()));
-        text(L"Step1",quick?Tr(L"选择 ISO"):bak?Tr(L"选择分区"):Tr(L"选择镜像"));
-        text(L"Step2",quick?Tr(L"选择硬盘"):bak?Tr(L"保存位置"):Tr(L"选择分区"));
+        text(L"Step1",quick?Tr(L"自动找镜像"):bak?Tr(L"选择分区"):Tr(L"选择镜像"));
+        text(L"Step2",quick?Tr(L"选择盘符"):bak?Tr(L"保存位置"):Tr(L"选择分区"));
         text(L"Step3",Tr(L"核对信息"));
         int i=0;
         for (auto* id : {L"Step1",L"Step2",L"Step3"}) ink(id,++i==f.step()?0xFF075EB5:0xFF445670);
@@ -297,9 +297,9 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
     if (home) {
         page(Tr(L"你想做什么？"),Tr(L"选择一项任务，按步骤完成操作。"));
         rowContent(L"QuickTask",L"quick",taskTitle(Task::Quick),
-            Tr(L"自动查找 ISO，在 PE 中清空整块硬盘、分区并安装 Windows"));
+            Tr(L"自动读取 PE 中的系统镜像，选择盘符后格式化并安装 Windows"));
         rowContent(L"InstallTask",L"install",taskTitle(Task::Install),Tr(L"使用 Windows 安装镜像，重新安装系统"));
-        rowContent(L"RestoreTask",L"restore",taskTitle(Task::Restore),Tr(L"用以前保存的备份，恢复当时的系统和软件"));
+        rowContent(L"RestoreTask",L"restore",taskTitle(Task::Restore),Tr(L"从备份恢复 Windows 系统或数据分区"));
         rowContent(L"BackupTask",L"backup",taskTitle(Task::Backup),Tr(L"把所选分区保存为镜像，以后可以用它恢复"));
     }
     if (tools) page(Tr(L"工具箱"),Tr(L"按用途查找系统维护和程序管理工具。"));
@@ -316,40 +316,40 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
         const bool visible=(tools || group || help) && *item.title;
         show(visible,{id.c_str()});
         if (!visible) continue;
-        rowContent(id.c_str(),item.icon,item.title,item.note,false,item.danger);
+        std::wstring note=item.note;
+        if (item.action==24 && !v.hotkey.empty()) note+=Tr(L"  ·  ")+v.hotkey;
+        rowContent(id.c_str(),item.icon,item.title,note.c_str(),false,item.danger);
         enable(id.c_str(),item.enabled);
     }
     show(help,{L"SiteLink"});
     show(qFile || qDisk,{L"QuickTitle",L"QuickSecond",L"QuickNote"});
-    show(qFile,{L"QuickIsoBox",L"QuickPick",L"QuickRescan"});
-    show(qFile && !v.quickPrepared,{L"QuickRead"});
-    show(qFile && v.quickPrepared,{L"QuickEditionBox"});
+    // The lazy flow has no manual ISO or edition choice. Keep the legacy controls
+    // hidden because preview/test builds still reference them by name.
+    show(false,{L"QuickIsoBox",L"QuickPick",L"QuickEditionBox",L"QuickRead"});
+    show(qFile,{L"QuickRescan"});
     show(qDisk,{L"QuickDiskBox",L"QuickRefresh"});
-    show(qDisk || (qFile && !v.quickPrepared),{L"QuickLine"});
+    show(qDisk || qFile,{L"QuickLine"});
     if(qFile) {
-        page(Tr(L"选择 Windows 镜像"),v.demo?Tr(L"这里用示例 ISO 演示自动分区和安装。"):
-             !v.pe?Tr(L"当前可查找 ISO。整盘安装需要从 Windows PE 启动。"):
-             Tr(L"先读取安装版本，确认硬盘后才会分区。"));
-        text(L"QuickTitle",v.quickFound?Tr(L"找到的 Windows ISO"):Tr(L"没有找到可用的 Windows ISO"));
-        text(L"QuickSecond",v.quickPrepared?Tr(L"Windows 版本"):!v.pe && !v.demo?Tr(L"如何继续？"):Tr(L"准备安装文件"));
-        text(L"QuickLine",!v.pe && !v.demo?Tr(L"把程序和 ISO 放到 U 盘或其他硬盘，再从 PE 启动。"):
-            v.quickFound?Tr(L"在 ISO 旁临时提取安装文件，退出任务时清理。"):Tr(L"请连接存有镜像的 U 盘，或手动选择 ISO。"));
+        page(Tr(L"自动查找 PE 中的系统镜像"),v.demo?Tr(L"这里用示例数据演示安装流程。"):
+             !v.pe?Tr(L"一键装机需要从 Windows PE 启动。"):
+             Tr(L"程序会自动读取 sources\\install.wim 或 install.esd。"));
+        text(L"QuickTitle",v.quickFound?Tr(L"找到 PE 中的 Windows 镜像"):Tr(L"没有找到 install.wim 或 install.esd"));
+        text(L"QuickSecond",v.quickPrepared?Tr(L"Windows 版本"):!v.pe && !v.demo?Tr(L"如何继续？"):Tr(L"自动读取安装文件"));
+        text(L"QuickLine",!v.pe && !v.demo?Tr(L"把程序和 PE 盘准备好，再从 Windows PE 启动。"):
+            v.quickFound?Tr(L"使用 PE 盘内的安装文件，不需要手动选择镜像。"):Tr(L"请把 Windows PE 和 sources\\install.wim 或 install.esd 放在可读取的盘符中。"));
         text(L"QuickNote",v.demo?Tr(L"示例数据，不会读取镜像或操作真实硬盘。"):
-             !v.quickFound?Tr(L"支持内含 install.wim 或 install.esd 的 Windows ISO。"):
-             !v.quickPrepared?v.quickSummary:Tr(L"请保持镜像所在设备连接，直到安装结束。"),true);
-        enable(L"QuickIsoBox",v.quickFound);
-        enable(L"QuickRead",v.quickFound && (v.pe || v.demo));
-        if(v.demo && !v.quickPrepared) text(L"QuickLine",Tr(L"模拟读取 ISO 中的 Windows 版本，不会提取文件。"));
-        if(auto* c=find(L"QuickIsoBox")) c->SetToolTip(v.path.c_str());
-        if(auto* c=find(L"QuickEditionBox")) c->SetToolTip(v.image.c_str());
+             !v.quickFound?Tr(L"只自动读取 sources\\install.wim 或 sources\\install.esd。"):
+             !v.quickPrepared?v.quickSummary:Tr(L"请保持 PE 盘连接，直到安装结束。"),true);
+        if(v.quickPrepared) text(L"QuickLine",v.image,true);
+        else if(v.demo) text(L"QuickLine",Tr(L"模拟读取 PE 盘内的 Windows 版本，不会写入硬盘。"));
     }
     if(qDisk) {
-        page(Tr(L"要清空哪块硬盘？"),Tr(L"这块硬盘的所有分区和文件都将被删除，包括数据盘。"));
-        text(L"QuickTitle",Tr(L"目标硬盘"));
-        text(L"QuickSecond",f.partition?v.quickVolumes:Tr(L"自动分区方案"),true);
-        text(L"QuickLine",f.partition?v.quickLayout:v.quickHasDisks?Tr(L"选择硬盘后，这里会显示新分区的大小。"):
-            Tr(L"找不到合适的内置硬盘，请检查镜像位置和硬盘连接。"),true);
-        text(L"QuickNote",f.partition?v.quickSummary:Tr(L"请把重要文件和 ISO 存放在其他硬盘上。"),true);
+        page(Tr(L"要格式化哪个盘符？"),Tr(L"只会格式化选中的盘符，其他分区保留。"));
+        text(L"QuickTitle",Tr(L"目标盘符"));
+        text(L"QuickSecond",f.partition?v.quickVolumes:Tr(L"目标盘符"),true);
+        text(L"QuickLine",f.partition?v.quickLayout:v.quickHasDisks?Tr(L"请选择一个要格式化的盘符。"):
+            Tr(L"找不到合适的目标盘符，请检查 PE 和硬盘连接。"),true);
+        text(L"QuickNote",f.partition?v.quickSummary:Tr(L"请先确认目标盘符里没有需要保留的文件。"),true);
         enable(L"QuickDiskBox",v.quickHasDisks);
         if(auto* c=find(L"QuickDiskBox")) c->SetToolTip(v.part.c_str());
     }
@@ -386,7 +386,7 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
     show(disk && !v.scanning,{L"PartitionBox"});
     if (disk) {
         page(v.bootOnly?Tr(L"设置开机恢复的目标分区"):bak?Tr(L"要备份哪个分区？"):install?Tr(L"把 Windows 装到哪里？"):Tr(L"把备份恢复到哪里？"),
-             bak?Tr(L"选择包含要备份的系统和文件的分区。"):Tr(L"请核对盘符、卷标、硬盘型号和分区容量。"));
+             bak?Tr(L"选择要备份的系统分区或数据分区。"):Tr(L"请核对盘符、卷标、硬盘型号和分区容量。"));
         text(L"DriveLabel",bak?Tr(L"备份来源"):Tr(L"写入分区"));
         text(L"PartDetails",v.scanning?L"":v.partDetail,true);
         text(L"DriveHint",v.usbSelected?Tr(L"已选中 USB 设备，请确认它不是启动盘或存放镜像的硬盘。"):
@@ -406,21 +406,21 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
     ink(L"PageHint",(qDisk || (review && (!bak || v.reboot())))?0xFF984209:0xFF4D5D73);
     show(review && !bootTask && !quick,{L"AdvancedBtn"});
     if (review || result) {
-        if (review) page(quick?Tr(L"核对整盘安装方案"):bak?Tr(L"核对备份信息"):v.bootOnly?Tr(L"核对开机恢复设置"):install?Tr(L"核对重装信息"):Tr(L"核对恢复信息"),
+        if (review) page(quick?Tr(L"核对分区安装方案"):bak?Tr(L"核对备份信息"):v.bootOnly?Tr(L"核对开机恢复设置"):install?Tr(L"核对重装信息"):Tr(L"核对恢复信息"),
             quick?v.quickVolumes:bak?(v.reboot()?Tr(L"电脑将重启并备份当前系统，期间请勿断电。"):v.append()?Tr(L"新时间点会写入已有备份，之前的时间点会保留。"):
                  Tr(L"请检查备份来源和文件名，确保保存位置有足够空间。")):
             v.bootOnly?Tr(L"将修改启动菜单，今后从该入口恢复会覆盖所选分区。"):
             v.silent?Tr(L"无人值守会跳过风险提示，可能清空目标分区并自动重启。"):
                      Tr(L"目标分区的文件可能全部丢失。请先备份重要文件。"));
-        text(L"FirstLabel",quick?Tr(L"整块硬盘"):bak?Tr(L"备份来源"):Tr(L"写入分区"));
+        text(L"FirstLabel",quick?Tr(L"目标盘符"):bak?Tr(L"备份来源"):Tr(L"写入分区"));
         text(L"FirstValue",v.part,true);
         text(L"SecondLabel",bak?Tr(L"保存到"):Tr(L"镜像文件"));
         text(L"SecondValue",v.path,true);
         text(L"ThirdLabel",bak?Tr(L"备份备注"):Tr(L"所选版本"));
         text(L"ThirdValue",bak?v.note:v.image,true);
-        text(L"FourthLabel",quick?Tr(L"新分区"):Tr(L"任务设置"));
+        text(L"FourthLabel",quick?Tr(L"格式化范围"):Tr(L"任务设置"));
         text(L"FourthValue",v.settings(f.task),true);
-        text(L"Acknowledge",quick?Tr(L"已备份重要文件，同意删除这块硬盘的全部分区和文件"):bak ? Tr(L"我已核对来源分区和保存位置") :
+        text(L"Acknowledge",quick?Tr(L"我已备份重要文件，同意格式化这个盘符，其他分区保留"):bak ? Tr(L"我已核对来源分区和保存位置") :
              v.bootOnly?Tr(L"我已核对镜像和目标分区，同意修改启动菜单"):
              v.silent?Tr(L"我同意跳过后续确认、覆盖目标分区并在需要时自动重启"):
              Tr(L"我已核对目标分区，并已备份重要文件"));
@@ -432,12 +432,14 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
     if (result) {
         page(v.demo?Tr(L"演示结束"):
              quick?Tr(L"Windows 已写入"):v.staged?Tr(L"重启任务已准备好"):v.partial?Tr(L"部分文件未备份"):
-             v.bootOnly?Tr(L"开机恢复入口已添加"):bak?Tr(L"备份已完成"):Tr(L"系统文件已写入"),
+             v.bootOnly?Tr(L"开机恢复入口已添加"):bak?Tr(L"备份已完成"):
+             v.dataImage?Tr(L"数据分区已恢复"):Tr(L"系统文件已写入"),
              v.demo?Tr(L"这次只演示了操作步骤，没有修改磁盘。"):
-             quick?Tr(L"已完成分区、系统写入和引导配置。"):v.staged?Tr(L"任务将在重启后执行。请保持电源连接。"):
+             quick?Tr(L"已向所选分区写入系统并配置引导。"):v.staged?Tr(L"任务将在重启后执行。请保持电源连接。"):
              v.partial?Tr(L"请查看日志，单独保存未能读取的重要文件。"):
              v.bootOnly?Tr(L"请保持镜像文件的位置和名称不变。"):
-             bak?Tr(L"请妥善保存备份文件，以便以后恢复。"):Tr(L"重启电脑后才能进入写入的系统。"));
+             bak?Tr(L"请妥善保存备份文件，以便以后恢复。"):
+             v.dataImage?Tr(L"请检查目标分区中的文件，无需重启。"):Tr(L"重启电脑后才能进入写入的系统。"));
         ink(L"PageHint",v.partial?0xFF984209:0xFF4D5D73);
         ink(L"ResultHint",v.partial?0xFF984209:0xFF087464);
         text(L"ResultHint",v.demo?Tr(L"可以返回首页，继续体验其他任务。"):
@@ -459,7 +461,7 @@ void render(CPaintManagerUI& pm, const State& f, const View& v) {
     if (options) {
         page(Tr(L"高级选项"),bak?Tr(L"一般保留默认设置即可。需要密码保护时，请记好密码。"):
              Tr(L"如无特殊需要，建议保留默认设置。"));
-        text(L"Silent",bak?Tr(L"完成备份后不再弹出提示"):Tr(L"无人值守，跳过后续确认并按需自动重启"));
+        text(L"Silent",bak?Tr(L"完成备份后不再弹出提示"):Tr(L"系统镜像跳过后续确认并按需重启，数据镜像仍需确认"));
         text(L"EncryptBtn",v.encrypted?Tr(L"关闭密码保护"):Tr(L"设置备份密码"));
         text(L"AdvancedHint",bak?
             (v.reboot()?Tr(L"只支持当前系统分区，不支持密码保护和 ESP。"):

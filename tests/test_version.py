@@ -44,9 +44,14 @@ m.update(SEEDRECOVER_UPSTREAM="1.0.1.81",SEEDRECOVER_REVISION=1)
 d=v.derive(m)
 eq(d['internal'],'1.0.1.85','internal build kept')
 eq(d['display'],'懒人版','label without build number')
-eq(d['filename'],'芥子还原-懒人版.exe','local executable without a version')
+eq(d['filename'],'SeedRe-Easy.exe','local executable without a version')
+eq(d['filename_x64'],'SeedRe-Easy-x64.exe','native x64 executable')
+eq(d['source_filename'],'SeedRe-Easy-Source.zip','source archive')
 m['SEEDRECOVER_BUILD']=456
 eq(v.derive(m)['display'],'懒人版','independent of internal build')
+
+for key in ('filename', 'filename_x64', 'source_filename'):
+    eq(v.derive(m)[key], d[key], 'stable name after version change: '+key)
 
 eq(v.derive(dict(m,SEEDRECOVER_RC=5))['display'],v.derive(m)['display'],'no upstream channel in product title')
 for bad_revision in (0,-1):
@@ -66,13 +71,20 @@ bad["SEEDRECOVER_DISPLAY"] = "1.0 RC4"
 check(len(v.check(bad)) > 0, "display mismatch must fail")
 
 bad = dict(good)
-bad["SEEDRECOVER_BUILD"] = 10000
-bad["SEEDRECOVER_VERSION"] = "1.0.1.10000"
-check(len(v.check(bad)) > 0, "build > 9999 must fail")
+bad["SEEDRECOVER_BUILD"] = 100
+bad["SEEDRECOVER_VERSION"] = "1.0.1.100"
+check(len(v.check(bad)) > 0, "build > 99 must fail")
 
 bad = dict(good)
 bad["SEEDRECOVER_RC"] = 100
 check(len(v.check(bad)) > 0, "rc > 99 must fail")
+
+rolled = v.bump_macros(dict(good, SEEDRECOVER_BUILD=99))
+eq(v.derive(rolled)["internal"], "1.0.2.0", "carry at 99")
+eq(rolled["SEEDRECOVER_RC"], 0, "reset RC on carry")
+eq(rolled["SEEDRECOVER_REVISION"], 1, "edition revision after bump")
+eq(good["SEEDRECOVER_BUILD"], 0, "original not mutated")
+eq(v.check(v.read_macros()), [], "edition metadata consistent")
 
 # ---- 读写往返（临时文件）----
 with tempfile.TemporaryDirectory() as td:

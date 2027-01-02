@@ -2,19 +2,18 @@
 // 仅在本地从源码生成单个 EXE。SEEDRECOVER_VERSION 供日志、救援握手与固定文件版本使用。
 // 正式版公开名称由上游版本和修订号生成；懒人版界面只显示名称，不展示构建号。
 // 变更上游时先更新 SEEDRECOVER_UPSTREAM，修订号从 1 开始。
-#define SEEDRECOVER_UPSTREAM "1.0.1.81"
+#define SEEDRECOVER_UPSTREAM "1.0.2.1"
 #define SEEDRECOVER_REVISION 1
 #define SEEDRECOVER_MAJOR 1
 #define SEEDRECOVER_MINOR 0
-#define SEEDRECOVER_PATCH 1  // 批次：较大功能/修复批次递增；常规出包不动
-// 第四位：构建号。**用户 2026-11-18 定稿：每次出包 +1**；RC 显示号不跟着变，
-// 这样日志/属性页/文件名能区分"同一个 RC 里的第几个构建"。
-#define SEEDRECOVER_BUILD 84
+#define SEEDRECOVER_PATCH 2  // 批次：较大功能/修复批次递增；常规出包不动
+// 内部构建号仅在显式执行 tools/version.py --bump 时递增；重新构建不改号。
+#define SEEDRECOVER_BUILD 1
 #define SEEDRECOVER_RC 0      // 保留原有内部字段，显示规则见文件顶部
 
-// 内部四段串（日志 / version.json / 救援载荷构建戳 / 文件名）
-#define SEEDRECOVER_VERSION "1.0.1.84"
-// 界面显示串（不带文件名；文件名见上）
+// 内部四段串（日志 / version.json / 救援载荷构建戳）
+#define SEEDRECOVER_VERSION "1.0.2.1"
+// 界面显示串（文件名由 tools/version.py 派生）
 #define SEEDRECOVER_DISPLAY "懒人版"
 
 // 宽串形态：把窄串字面量加上 L 前缀（两级宏，避免 ## 阻止展开）。

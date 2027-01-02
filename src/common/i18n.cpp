@@ -192,6 +192,7 @@ void LoadTextLocked(const std::string& text, bool overwrite) {
     }
 }
 
+#ifndef SEEDRE_PREVIEW
 bool ReadWholeFile(const std::wstring& path, std::string& out) {
     HANDLE h = ::CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -221,6 +222,7 @@ void LoadFileLocked(const std::wstring& path, bool overwrite) {
                       : 0;
     LoadTextLocked(bytes.substr(skip), overwrite);
 }
+#endif
 
 }  // namespace
 
@@ -239,10 +241,12 @@ void InitI18n(const char* forced) {
     g_lang = lang;
     if (lang == "zh-CN")
         return;  // 源语言：不载词典（源码字面量即译文，天然回退）
+#ifndef SEEDRE_PREVIEW
     std::wstring root = AppDir();
     if (lang != "en")
         LoadFileLocked(root + L"\\lang\\" + U2W(lang) + L".lang", true);
     LoadFileLocked(root + L"\\lang\\en.lang", false);  // 通用回退（ja → en → 源文本）
+#endif
 }
 
 const char* LangTag() {
@@ -314,9 +318,21 @@ void LoadLangText(const std::string& langText) {
 std::wstring LoadSkinXml(const wchar_t* skinFileName) {
     if (!skinFileName || !*skinFileName)
         return L"";
+#ifdef SEEDRE_PREVIEW
+    // The isolated wizard has no file picker, language directory or external skins.
+    const int id = wcscmp(skinFileName, L"main.xml") == 0 ? 101 :
+                   wcscmp(skinFileName, L"confirm.xml") == 0 ? 103 :
+                   wcscmp(skinFileName, L"passwd.xml") == 0 ? 104 : 0;
+    const auto entry = id ? FindResourceW(nullptr, MAKEINTRESOURCEW(id), RT_RCDATA) : nullptr;
+    const auto block = entry ? LoadResource(nullptr, entry) : nullptr;
+    const auto data = block ? static_cast<const char*>(LockResource(block)) : nullptr;
+    if (!data) return {};
+    const std::string bytes(data, SizeofResource(nullptr, entry));
+#else
     std::string bytes;
     if (!ReadWholeFile(AppDir() + L"\\skin\\" + skinFileName, bytes))
         return L"";
+#endif
     size_t skip = (bytes.size() >= 3 && (unsigned char)bytes[0] == 0xEF &&
                    (unsigned char)bytes[1] == 0xBB && (unsigned char)bytes[2] == 0xBF)
                       ? 3

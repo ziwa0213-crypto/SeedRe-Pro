@@ -102,6 +102,31 @@ TEST(cli_argument_validation_keeps_unknown_and_missing_fail_closed) {
                           "--path", "b", "--dest", "out"}).issue == ArgumentIssue::None);
 }
 
+TEST(cli_plugin_subcommands_allow_positionals_but_reject_unknown_flags) {
+    CHECK(CheckArguments({"plugin", "list", "--json"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "install", "C:/pkg"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "ping", "org.seedre.point-restore"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "query", "org.seedre.point-restore", "preflight",
+                          "--params", "{\"action\":\"restore\"}", "--json"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "submit", "org.seedre.point-restore", "save",
+                          "--params", "{\"label\":\"lesson\"}", "--yes"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "job", "org.seedre.point-restore",
+                          std::string(64, 'a'), "--json"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "cancel-job", "org.seedre.point-restore",
+                          std::string(64, 'a'), "--yes"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "uninstall", "id", "--yes"}).issue ==
+          ArgumentIssue::None);
+    CHECK(CheckArguments({"plugin", "list", "--typo"}).issue ==
+          ArgumentIssue::UnknownOption);
+}
+
 TEST(cli_readonly_and_diagnostic_commands_skip_startup_maintenance) {
     for (const char* cmd : {"version", "help", "images", "verify", "extract",
                             "history", "list", "diag", "support", "scan-ea",

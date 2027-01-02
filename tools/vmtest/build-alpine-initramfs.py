@@ -347,6 +347,13 @@ def main():
                  os.path.join(STG, 'zjrestore-lite.sh'))
     os.chmod(os.path.join(STG, 'zjrestore-lite.sh'), 0o755)
     MODES['zjrestore-lite.sh'] = 0o755
+    for name in ('zjlog.sh', 'zjtarget.sh', 'zjbootdispatch.sh',
+                 'zj-plugin-complete.sh'):
+        src = os.path.join(BOOT, name)
+        if os.path.exists(src):
+            shutil.copy2(src, os.path.join(STG, name))
+            os.chmod(os.path.join(STG, name), 0o755)
+            MODES[name] = 0o755
     # 微软 NTFS 引导代码（426 字节，0x54..0x1FD）：随包内置，还原时写回目标 PBR。
     # 不能依赖"格式化前备份的 PBR"——若上次还原已把 PBR 换成 mkntfs 自带的代码，
     # 备份就会是那份非引导代码，导致自我复制、开机黑屏光标闪（PIT-050）。

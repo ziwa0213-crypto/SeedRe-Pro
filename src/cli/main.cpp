@@ -14,12 +14,20 @@
 
 #include "wimlib.h"
 #include "../common/version.h"
+#include "../common/json_mini.h"
 #include "../common/zip.h"
 #include "../app/imgsrc.h"
+#include "../app/request_precheck.h"
 #include "../app/ops.h"
 #include "../app/universal.h"
 #include "../app/safety.h"
 #include "../app/selfdiag.h"
+#include "../app/plugin_ops.h"
+#include "../app/plugin_boot.h"
+#include "../plugin/boot_broker.h"
+#include "../plugin/package_manager.h"
+#include "../plugin/package_signature.h"
+#include "../plugin/plugin_process.h"
 #include "../app/shortcut.h"
 #include "../app/swapleft.h"
 #include "../boot/bcd.h"
@@ -234,7 +242,16 @@ bool OptInt(const std::vector<std::string>& a, const char* key, int def,
 
 // ── 按需提权（PIT-200）────────────────────────────────────────────────
 // 命令分两类：只读命令不需要管理员；其余（写 BCD/分区/固件变量/驱动）需要。
-bool CliNeedsAdmin(const std::string& cmd) {
+bool CliNeedsAdmin(const std::vector<std::string>& args) {
+    if (args.empty()) return false;
+    const std::string& cmd = args[0];
+    if (cmd == "plugin") {
+        if (args.size() < 2) return false;
+        return args[1] == "install" || args[1] == "upgrade" ||
+               args[1] == "enable" || args[1] == "disable" ||
+               args[1] == "uninstall" || args[1] == "recover" ||
+               args[1] == "submit" || args[1] == "cancel-job";
+    }
     static const char* kNeed[] = {"list",      "restore",        "backup",
                                   "repair-boot", "returnold",    "diag",
                                   "support",   "export-drivers", "scan-ea",
@@ -391,6 +408,21 @@ int CmdBackup(const std::vector<std::string>& a) {
     req.esp = Has(a, "--esp");
     // 加密备份（docs/30）：口令非空 → RunBackup 收尾加密成 .zje（删明文）
     req.password = ToWide(Opt(a, "--password"));  // ESP 并入主镜像（方案 C：子镜像名 ESP，用户 2026-09-30）
+    // 空分区/纯数据分区提醒（不禁止）：卷根备份未检测到完整 Windows 系统文件时
+    // 必须明确告知用户镜像性质，并要求 --yes 确认，避免脚本/用户误选分区。
+    {
+        const std::wstring& srcW = req.source;
+        if (seedrecover::IsVolumeRoot(srcW) &&
+            seedrecover::ClassifyBackupSourceNotice(srcW) !=
+                seedrecover::BackupSourceNotice::kWindowsSystem) {
+            std::printf(Tr("警告：所选源分区未检测到完整的 Windows 系统文件（可能是空分区或纯数据分区）；\n"
+                           "      将按空/数据分区镜像备份，不能作为系统盘启动，还原时只能就地还原。\n"));
+            if (!Has(a, "--yes") && !Has(a, "-y")) {
+                std::printf(Tr("空分区或数据分区备份需加 --yes 确认\n"));
+                return 2;
+            }
+        }
+    }
     DWORD attr = GetFileAttributesW(req.dest.c_str());
     if (attr != INVALID_FILE_ATTRIBUTES && !req.append && !Has(a, "--yes") &&
         !Has(a, "-y")) {
@@ -514,6 +546,17 @@ int CmdRestore(const std::vector<std::string>& a) {
     if (req.engine == "block")
         std::printf(Tr("提示：含 EFS 加密文件或特殊重解析点的镜像只能用「先解压再重启」"
                        "（--engine swap，默认）；「重启后清空还原」会被自动拒绝。\n"));
+    // 加密镜像先登记口令，镜像分类才能读到 .zje 元数据。
+    if (!req.password.empty() && seedrecover::ImageIsEncrypted(req.image))
+        seedrecover::SetImagePassword(req.image, req.password);
+    // 空分区/数据分区镜像提醒（不阻断；CLI 已要求 --yes 确认）：
+    // 明确告知不会修引导、不能作为系统盘启动、且目标分区必须未被占用。
+    if (seedrecover::ClassifyImageForRestore(req.image, index) ==
+        seedrecover::RestoreImageKind::kDataOrEmpty) {
+        std::printf(Tr("警告：这是空分区或数据分区镜像（不含 Windows 系统文件）；\n"
+                       "      将按数据分区就地还原，不修复引导，也不能作为系统盘启动；\n"
+                       "      目标分区必须未被占用（PE 中或关闭占用程序后）。\n"));
+    }
     std::string err;
     bool needReboot = true;
     // BitLocker 提醒（同 GUI 规格）：有加密卷就醒目提示（脚本场景不阻塞，只提示）
@@ -1094,6 +1137,449 @@ int CmdShortcut(const std::vector<std::string>& a) {
     return 0;
 }
 
+int CmdPlugin(const std::vector<std::string>& a) {
+    if (a.size() < 2) {
+        PrintCmdUsage("plugin");
+        return 2;
+    }
+    const std::string op = a[1];
+    std::vector<std::string> pos;
+    for (size_t i = 2; i < a.size(); ++i) {
+        if (a[i] == "--params") {
+            if (i + 1 < a.size()) ++i;
+            continue;
+        }
+        if (!a[i].empty() && a[i][0] == '-') continue;
+        pos.push_back(a[i]);
+    }
+    const bool json = Has(a, "--json");
+    if (op != "list" && op != "verify" && op != "ping" && op != "install" &&
+        op != "upgrade" && op != "enable" && op != "disable" &&
+        op != "uninstall" && op != "recover" && op != "query" &&
+        op != "submit" && op != "job" && op != "cancel-job") {
+        std::printf(Tr("未知插件命令：%s\n"), op.c_str());
+        PrintCmdUsage("plugin");
+        return 2;
+    }
+    if (json && op != "list" && op != "query" && op != "job") {
+        std::printf(Tr("只有 plugin list、plugin query 和 plugin job 支持 --json。\n"));
+        return 2;
+    }
+    const std::string paramsText =
+        seedrecover::cli::OptionValue(a, "--params");
+    if (!paramsText.empty() && op != "query" && op != "submit") {
+        std::printf(Tr("只有 plugin query 和 plugin submit 支持 --params。\n"));
+        return 2;
+    }
+    if (op == "uninstall" && !Has(a, "--yes") && !Has(a, "-y")) {
+        std::printf(Tr("卸载功能包需要显式添加 --yes。\n"));
+        return 2;
+    }
+
+    seedrecover::PluginHostPaths paths;
+    std::string err;
+    if (!seedrecover::DefaultPluginHostPaths(paths, err)) {
+        std::printf(Tr("无法确定插件目录：%s\n"), err.c_str());
+        return 1;
+    }
+    std::vector<std::string> pins;
+    bool trustExists = false;
+    if (!seedrecover::LoadPluginTrustPins(paths.trustFile, pins, trustExists, err)) {
+        std::printf(Tr("插件签名信任配置无效：%s\n"), err.c_str());
+        return 1;
+    }
+    const seedrecover::plugin::PackageSignatureVerifier verifier =
+        seedrecover::plugin::MakePluginPackageSignatureVerifier(pins);
+    seedrecover::plugin::PackageManager manager(paths.pluginsRoot, "1.0.0", verifier);
+
+    if (op == "list") {
+        if (!pos.empty()) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        std::vector<seedrecover::plugin::PluginRecord> rows;
+        std::string listError;
+        if (!manager.ListInstalled(rows, listError)) {
+            std::printf(Tr("读取插件目录失败：%s\n"), listError.c_str());
+            return 1;
+        }
+        if (!pins.empty()) {
+            for (auto& row : rows) {
+                if (row.disabled) continue;
+                seedrecover::plugin::PluginRecord verified;
+                seedrecover::plugin::PackageError verifyError;
+                if (manager.VerifyInstalled(row.manifest.id, verified, verifyError)) {
+                    row.signatureVerified = true;
+                    row.launchable = true;
+                    row.launchState = verified.launchState;
+                } else if (!verifyError.message.empty()) {
+                    row.reasons.push_back(verifyError.message);
+                }
+            }
+        }
+        if (json) {
+            std::printf("{\n  \"trust_configured\":%s,\n  \"plugins\":[",
+                        pins.empty() ? "false" : "true");
+            for (size_t i = 0; i < rows.size(); ++i) {
+                const auto& r = rows[i];
+                const std::string dir = W2U8(r.packageDir);
+                std::printf("%s\n    {\"id\":\"%s\",\"version\":\"%s\","
+                            "\"publisher\":\"%s\",\"disabled\":%s,"
+                            "\"signature_verified\":%s,\"launchable\":%s,"
+                            "\"package_dir\":\"%s\"}",
+                            i ? "," : "",
+                            JsonEsc(ToWide(r.manifest.id)).c_str(),
+                            JsonEsc(ToWide(r.manifest.version)).c_str(),
+                            JsonEsc(ToWide(r.manifest.publisher)).c_str(),
+                            r.disabled ? "true" : "false",
+                            r.signatureVerified ? "true" : "false",
+                            r.launchable ? "true" : "false",
+                            JsonEsc(ToWide(dir)).c_str());
+            }
+            std::printf("\n  ]\n}\n");
+            return 0;
+        }
+        if (!trustExists || pins.empty())
+            std::printf(Tr("未配置插件签名信任指纹；插件不会启动。\n"));
+        for (const auto& r : rows) {
+            std::printf("%s\t%s\t%s\t%s\t%s\n",
+                        r.manifest.id.c_str(), r.manifest.version.c_str(),
+                        r.disabled ? Tr("已停用") : Tr("已启用"),
+                        r.launchable ? Tr("已验证") : Tr("不可启动"),
+                        W2U8(r.packageDir).c_str());
+        }
+        return 0;
+    }
+
+    auto printPackageError = [&](const char* prefix,
+                                 const seedrecover::plugin::PackageError& pe) {
+        std::printf(Tr("%s：%s%s%s\n"), prefix,
+                    pe.code.c_str(), pe.message.empty() ? "" : " - ",
+                    pe.message.c_str());
+    };
+    if (op == "verify") {
+        if (pos.size() != 1) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::plugin::PluginRecord record;
+        seedrecover::plugin::PackageError pe;
+        if (!manager.VerifyInstalled(pos[0], record, pe)) {
+            printPackageError(Tr("插件验证失败"), pe);
+            return 1;
+        }
+        std::printf(Tr("插件验证通过：%s %s\n"), record.manifest.id.c_str(),
+                    record.manifest.version.c_str());
+        return 0;
+    }
+    if (op == "ping") {
+        if (pos.size() != 1) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::plugin::PluginRecord record;
+        seedrecover::plugin::PackageError pe;
+        if (!manager.VerifyInstalled(pos[0], record, pe)) {
+            printPackageError(Tr("插件验证失败"), pe);
+            return 1;
+        }
+        seedrecover::plugin::PluginProcess process;
+        std::string launchError;
+        if (!seedrecover::plugin::LaunchPlugin(record, process, launchError)) {
+            std::printf(Tr("插件进程握手失败：%s\n"), launchError.c_str());
+            return 1;
+        }
+        if (!process.Shutdown(5000)) {
+            std::printf("%s\n", Tr("插件已响应握手，但未确认退出。"));
+            return 1;
+        }
+        std::printf(Tr("插件进程握手通过：%s\n"), pos[0].c_str());
+        return 0;
+    }
+    if (op == "query") {
+        if (pos.size() != 2) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::json_mini::Json params;
+        params.type = seedrecover::json_mini::Json::Object;
+        if (!paramsText.empty()) {
+            std::string parseError;
+            if (!seedrecover::json_mini::Parse(paramsText, params, &parseError) ||
+                params.type != seedrecover::json_mini::Json::Object) {
+                std::printf(Tr("--params 必须是 JSON 对象。\n"));
+                return 2;
+            }
+        }
+        if (pins.empty()) {
+            std::printf("%s", Tr("未配置插件签名信任指纹；插件不会启动。\n"));
+            return 1;
+        }
+        seedrecover::plugin::PluginRecord record;
+        seedrecover::plugin::PackageError pe;
+        if (!manager.VerifyInstalled(pos[0], record, pe)) {
+            printPackageError(Tr("插件验证失败"), pe);
+            return 1;
+        }
+        seedrecover::json_mini::Json result;
+        std::string code, queryError;
+        if (!seedrecover::plugin::InvokePluginReadOnlyCommand(
+                record, pos[1], params, 10000, result, code, queryError)) {
+            std::printf(Tr("插件只读命令失败：%s - %s\n"),
+                        code.c_str(), queryError.c_str());
+            return 1;
+        }
+        const std::string payload = seedrecover::json_mini::Serialize(result);
+        if (json) {
+            std::printf("%s\n", payload.c_str());
+        } else {
+            std::printf(Tr("功能包查询结果：%s/%s\n%s\n"),
+                        pos[0].c_str(), pos[1].c_str(), payload.c_str());
+        }
+        return 0;
+    }
+    if (op == "job") {
+        if (pos.size() != 2) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        if (pins.empty()) {
+            std::printf("%s", Tr("未配置插件签名信任指纹；插件不会启动。\n"));
+            return 1;
+        }
+        seedrecover::plugin::PluginRecord record;
+        seedrecover::plugin::PackageError pe;
+        if (!manager.VerifyInstalled(pos[0], record, pe)) {
+            printPackageError(Tr("插件验证失败"), pe);
+            return 1;
+        }
+        seedrecover::json_mini::Json result;
+        std::string code, jobError;
+        if (!seedrecover::plugin::QueryPluginJob(record, pos[1], 10000, result,
+                                                  code, jobError)) {
+            std::printf("%s%s - %s\n", Tr("功能包任务查询失败："),
+                        code.c_str(), jobError.c_str());
+            return 1;
+        }
+        const std::string payload = seedrecover::json_mini::Serialize(result);
+        if (json) std::printf("%s\n", payload.c_str());
+        else std::printf("%s%s\n", Tr("功能包任务状态："), payload.c_str());
+        return 0;
+    }
+    if (op == "cancel-job") {
+        if (pos.size() != 2) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        if (!Has(a, "--yes") && !Has(a, "-y")) {
+            std::printf("%s", Tr("取消功能包任务需要显式添加 --yes。\n"));
+            return 2;
+        }
+        if (pins.empty()) {
+            std::printf("%s", Tr("未配置插件签名信任指纹；插件不会启动。\n"));
+            return 1;
+        }
+        seedrecover::plugin::PluginRecord record;
+        seedrecover::plugin::PackageError pe;
+        if (!manager.VerifyInstalled(pos[0], record, pe)) {
+            printPackageError(Tr("插件验证失败"), pe);
+            return 1;
+        }
+        seedrecover::plugin::BootBroker broker({}, paths.brokerStateFile);
+        seedrecover::json_mini::Json result;
+        std::string code, cancelError;
+        if (!seedrecover::plugin::CancelPluginJob(record, pos[1], broker, 15000,
+                                                   result, code, cancelError)) {
+            std::printf("%s%s - %s\n", Tr("功能包任务取消失败："),
+                        code.c_str(), cancelError.c_str());
+            return 1;
+        }
+        std::printf("%s%s\n", Tr("功能包任务已取消："), pos[1].c_str());
+        return 0;
+    }
+    if (op == "submit") {
+        if (pos.size() != 2) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::json_mini::Json params;
+        params.type = seedrecover::json_mini::Json::Object;
+        if (!paramsText.empty()) {
+            std::string parseError;
+            if (!seedrecover::json_mini::Parse(paramsText, params, &parseError) ||
+                params.type != seedrecover::json_mini::Json::Object) {
+                std::printf(Tr("--params 必须是 JSON 对象。\n"));
+                return 2;
+            }
+        }
+        if (pins.empty()) {
+            std::printf("%s", Tr("未配置插件签名信任指纹；插件不会启动。\n"));
+            return 1;
+        }
+        seedrecover::plugin::PluginRecord record;
+        seedrecover::plugin::PackageError pe;
+        if (!manager.VerifyInstalled(pos[0], record, pe)) {
+            printPackageError(Tr("插件验证失败"), pe);
+            return 1;
+        }
+        const seedrecover::plugin::Command* command = nullptr;
+        for (const auto& item : record.manifest.commands)
+            if (item.id == pos[1]) command = &item;
+        if (!command || command->mode != "write" || command->risk != "high" ||
+            !command->requiresElevation || !command->requiresReboot ||
+            command->payloadId.empty()) {
+            std::printf("%s", Tr("该功能包命令不是可经核心启动代理提交的高风险写入任务。\n"));
+            return 1;
+        }
+        const bool yesFlag = Has(a, "--yes") || Has(a, "-y");
+        bool hasConsole = false;
+        {
+            DWORD mode = 0;
+            hasConsole = GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE), &mode) != 0;
+        }
+        if (!yesFlag && !hasConsole) {
+            std::fprintf(stderr,
+                         "%s", Tr("非交互式运行：请加 --yes 确认提交需要重启的功能包任务。\n"));
+            return 2;
+        }
+        if (!yesFlag) {
+            std::fprintf(stderr,
+                         "%s", Tr("将提交高风险的插件启动任务；下次重启会进入离线执行阶段。\n确认提交？[y/N]: "));
+            char line[32] = {};
+            if (!std::fgets(line, sizeof line, stdin) ||
+                !(line[0] == 'y' || line[0] == 'Y')) {
+                std::fprintf(stderr, "%s", Tr("已取消（未做任何改动）。\n"));
+                return 6;
+            }
+        }
+
+        seedrecover::PreparedPluginBootTarget target;
+        std::string targetError;
+        if (!seedrecover::PrepareCurrentSystemPluginBootTarget(target, targetError)) {
+            std::printf("%s%s\n", Tr("无法准备功能包启动目标："), targetError.c_str());
+            return 1;
+        }
+        struct TargetRelease {
+            seedrecover::PreparedPluginBootTarget& value;
+            ~TargetRelease() { seedrecover::ReleasePreparedPluginBootTarget(value); }
+        } release{target};
+        target.plan.pluginId = record.manifest.id;
+        target.plan.pluginVersion = record.manifest.version;
+        target.plan.bootJobSchema = record.manifest.bootJobSchema;
+        target.plan.payloadId = command->payloadId;
+        seedrecover::plugin::BootBroker broker(
+            seedrecover::MakePreparedPluginBootRegistrar(target),
+            paths.brokerStateFile);
+        seedrecover::plugin::BootBrokerError brokerError;
+        if (!broker.Healthy(&brokerError)) {
+            std::printf("%s%s - %s\n", Tr("Boot Broker 状态不可用："),
+                        brokerError.code.c_str(), brokerError.message.c_str());
+            return 1;
+        }
+        if (!manager.RecoverPendingUpgrades(pe, &broker)) {
+            printPackageError(Tr("插件升级现场恢复失败"), pe);
+            return 1;
+        }
+        seedrecover::plugin::PluginBootJobReceipt receipt;
+        std::string code, submitError;
+        if (!seedrecover::plugin::SubmitPluginBootJob(
+                record, pos[1], params, target.plan.targetIdentity, broker,
+                30u * 60u * 1000u, receipt, code, submitError)) {
+            std::printf("%s%s - %s\n", Tr("功能包任务提交失败："),
+                        code.c_str(), submitError.c_str());
+            if (!receipt.jobId.empty()) {
+                std::printf("%s%s%s%s\n", Tr("任务标识："),
+                            receipt.jobId.c_str(),
+                            receipt.leaseId.empty() ? "" : Tr("；租约："),
+                            receipt.leaseId.c_str());
+                if (receipt.state == "arming")
+                    std::printf("%s", Tr("启动状态不确定，禁止直接取消；请先核对启动项后显式恢复租约。\n"));
+                else if (receipt.state != "cancelled" && receipt.state != "armed")
+                    std::printf("%s", Tr("可核对未结束状态后运行 plugin cancel-job 取消该任务。\n"));
+            }
+            return 1;
+        }
+        std::printf(Tr("功能包任务已武装：%s %s，租约 %s，任务 %s。\n"
+                       "未自动重启；手动重启后执行，启动结果由核心回收。\n"),
+                    receipt.pluginId.c_str(), receipt.pluginVersion.c_str(),
+                    receipt.leaseId.c_str(), receipt.jobId.c_str());
+        for (const auto& warning : receipt.warnings)
+            std::printf(Tr("警告：%s\n"), warning.c_str());
+        return 0;
+    }
+
+    if (pins.empty()) {
+        std::printf(Tr("未配置插件签名信任指纹，拒绝安装或修改插件。\n"));
+        return 1;
+    }
+    seedrecover::plugin::BootBroker broker({}, paths.brokerStateFile);
+    seedrecover::plugin::BootBrokerError brokerError;
+    if (!broker.Healthy(&brokerError)) {
+        std::printf(Tr("Boot Broker 状态不可用：%s\n"), brokerError.message.c_str());
+        return 1;
+    }
+    seedrecover::plugin::PackageError pe;
+    if (!manager.RecoverPendingUpgrades(pe, &broker)) {
+        printPackageError(Tr("插件升级现场恢复失败"), pe);
+        return 1;
+    }
+
+    if (op == "install" || op == "upgrade") {
+        if (pos.size() != 1) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::plugin::PackageInstallResult result;
+        const bool ok = (op == "install")
+            ? manager.Install(ToWide(pos[0]), result, pe, &broker)
+            : manager.Upgrade(ToWide(pos[0]), result, pe, &broker);
+        if (!ok) {
+            printPackageError(op == "upgrade" ? Tr("插件升级失败") :
+                                                   Tr("插件安装失败"), pe);
+            return 1;
+        }
+        std::printf(Tr("插件%s：%s %s（%s）\n"),
+                    result.status == "already-installed" ? Tr("已存在") :
+                    (op == "install" ? Tr("已安装") : Tr("已升级")),
+                    result.pluginId.c_str(), result.version.c_str(),
+                    W2U8(result.packageDir).c_str());
+        return 0;
+    }
+    if (op == "enable" || op == "disable") {
+        if (pos.size() != 1) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::plugin::PackageEnableResult result;
+        if (!manager.SetEnabled(pos[0], op == "enable", &broker, result, pe)) {
+            printPackageError(Tr("插件状态修改失败"), pe);
+            return 1;
+        }
+        std::printf(Tr("插件状态已更新：%s（%s）\n"), pos[0].c_str(),
+                    result.enabled ? Tr("已启用") : Tr("已停用"));
+        return 0;
+    }
+    if (op == "uninstall") {
+        if (pos.size() != 1) {
+            PrintCmdUsage("plugin");
+            return 2;
+        }
+        seedrecover::plugin::PackageUninstallResult result;
+        if (!manager.Uninstall(pos[0], &broker, result, pe)) {
+            printPackageError(Tr("插件卸载失败"), pe);
+            return 1;
+        }
+        std::printf(Tr("插件已卸载：%s（数据保留）\n"), result.pluginId.c_str());
+        return 0;
+    }
+    if (!pos.empty()) {
+        PrintCmdUsage("plugin");
+        return 2;
+    }
+    std::printf(Tr("插件升级现场恢复完成。\n"));
+    return 0;
+}
+
 // 支持包（「日志」按钮的 CLI 版）：各盘日志 + explorer 转储 + 事件日志 → zip。
 int CmdSupport(const std::vector<std::string>& a) {
     std::string out = Opt(a, "--out");
@@ -1180,6 +1666,15 @@ const CmdHelp* CmdHelpTable(size_t* n) {
     {"history", Tr("history [--last N]\n  列出操作历史（logs/history.jsonl），默认最近 20 条。")},
     {"shortcut", Tr("shortcut --target <exe> [--args <...>] [--name <名>] [--startmenu]\n"
                     "  在桌面建快捷方式；--startmenu 改放开始菜单。")},
+    {"plugin", Tr("plugin list [--json] | verify <id> | ping <id> | query <id> <命令> [--params <JSON>] [--json]\n"
+                   "       | job <id> <任务标识> [--json] | cancel-job <id> <任务标识> --yes\n"
+                   "       | install <包目录> | upgrade <包目录>\n"
+                   "       | enable <id> | disable <id> | uninstall <id> --yes | recover\n"
+                   "       | submit <id> <命令> [--params <JSON>] [--yes]\n"
+                   "  管理已安装功能包；安装、升级、状态修改和启动任务提交需要管理员权限。\n"
+                   "  submit 只接受签名清单绑定到单一离线载荷的高风险重启命令；"
+                   "提交后不会自动重启。\n"
+                   "  信任指纹配置在产品根目录的 plugin-signers.txt。")},
     {"version", Tr("version\n  显示程序名称。")},
     };
     *n = sizeof(k) / sizeof(k[0]);
@@ -1224,6 +1719,7 @@ void PrintAllUsage() {
            "\n"
            "退出码: 0 成功 / 1 通用失败 / 2 参数错 / 3 需管理员 / 4 危险目标被拒 / 5 镜像校验失败 / 6 取消 / 7 备份不完整\n"
            "注意: 还原系统盘会自动重启进救援层；镜像必须放在**本地分区**（救援层访问不到网络）。\n"));
+    std::printf("%s", Tr("  功能包：plugin list|install|upgrade|enable|disable|uninstall|verify|ping|query|job|cancel-job|submit|recover\n"));
 }
 
 // 返回 true = 找到了该命令的说明。
@@ -1342,7 +1838,7 @@ int main() {
     seedrecover::InstallCrashHandler(seedrecover::LogBaseDir());
     // PIT-200：需要管理员的命令，先确保提权 —— 提不上就**明确报错**，
     // 绝不"什么都不做"（用户 2026-11-01 规格）。
-    if (CliNeedsAdmin(args[0]) && !IsElevatedNow()) {
+    if (CliNeedsAdmin(args) && !IsElevatedNow()) {
         int code = 3;
         if (RelaunchElevated(&code))
             return code;  // UAC 通过 → 子进程已跑完，透传退出码
@@ -1587,5 +2083,7 @@ int main() {
         return CmdHistory(args);
     if (args[0] == "shortcut")
         return CmdShortcut(args);
+    if (args[0] == "plugin")
+        return CmdPlugin(args);
     return Usage();
 }

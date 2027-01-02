@@ -3,6 +3,7 @@
 All other product files must match their source. For any rescue script or base
 image change, use the normal (REUSE_RESCUE=0) full Linux rebuild instead.
 """
+import argparse
 import gzip
 import os
 import runpy
@@ -17,7 +18,7 @@ marker = check["VERSION_MEMBER"]
 helper = "zj-restore-boot.exe"
 
 
-def rewrite(blob, updates):
+def rewrite(blob, updates, boot_dir=ROOT / "bootfiles"):
     result = bytearray()
     pos = 0
     seen = set()
@@ -40,7 +41,8 @@ def rewrite(blob, updates):
             raise ValueError("truncated record")
         raw = blob[data:data+size]
         if name in required and name not in updates:
-            src = (ROOT / required[name]).read_bytes()
+            source = boot_dir / helper if name == helper else ROOT / required[name]
+            src = source.read_bytes()
             normalize = bytes if name in check["BINARY_MEMBERS"] else check["_normalize"]
             if normalize(raw) != normalize(src):
                 raise ValueError(f"{name} changed, full rebuild required")
@@ -65,17 +67,21 @@ def rewrite(blob, updates):
 
 
 def main():
-    path = ROOT / check["INITRAMFS_PATH"]
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--boot-dir", type=Path, default=ROOT / "bootfiles",
+                        help="Read the local helper and write the rescue image here")
+    boot_dir = parser.parse_args().boot_dir.resolve()
+    path = boot_dir / Path(check["INITRAMFS_PATH"]).name
     updates = {marker: (read_macros()["SEEDRECOVER_VERSION"] + "\n").encode(),
-               helper: (ROOT / required[helper]).read_bytes()}
-    data = rewrite(assemble(load_template(), updates[helper], updates[marker]), {})
+               helper: (boot_dir / helper).read_bytes()}
+    data = rewrite(assemble(load_template(), updates[helper], updates[marker]), {}, boot_dir)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as fp:
         tmp = Path(fp.name)
     try:
         tmp.write_bytes(gzip.compress(data, compresslevel=9, mtime=0))
         if gzip.decompress(tmp.read_bytes()) != data:
             raise ValueError("compression round trip failed")
-        if rewrite(data, {}) != data or any(check["_cpio_members"](tmp)[k] != v for k,v in updates.items()):
+        if rewrite(data, {}, boot_dir) != data or any(check["_cpio_members"](tmp)[k] != v for k,v in updates.items()):
             raise ValueError("archive verification failed")
         os.replace(tmp, path)
     finally:

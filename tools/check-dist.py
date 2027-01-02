@@ -183,7 +183,8 @@ def main() -> int:
             "check_versioninfo", str(ROOT / "tools" / "check-versioninfo.py"))
         vi = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(vi)
-        exes = [dist / rel for rel in REQUIRED if rel.lower().endswith(".exe")]
+        exes = [dist / rel for rel in REQUIRED
+                if rel.lower().endswith(".exe")]
         bad += vi.check(exes)
         # 单文件外层（stub + 追加载荷）：同样要有完整字段，但 OriginalFilename
         # 天然是 stub 名，不做「与文件名一致」的严格比对。

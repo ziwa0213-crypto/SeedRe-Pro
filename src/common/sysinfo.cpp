@@ -102,6 +102,7 @@ const wchar_t* ChineseEdition(const std::wstring& id) {
 
 SystemDescription ComposeSystemDescription(const RawSysInfo& raw) {
     SystemDescription d;
+    d.editionId = raw.editionId;
     std::wstring product = raw.productName;
     if (product.empty())
         product = raw.editionId;
@@ -115,6 +116,12 @@ SystemDescription ComposeSystemDescription(const RawSysInfo& raw) {
     if (build.empty())
         build = raw.currentBuild;
     DWORD ubr = raw.hasUbr ? (DWORD)raw.ubr : 0xFFFFFFFFu;
+    if (!build.empty() && build.find_first_not_of(L"0123456789") ==
+                              std::wstring::npos) {
+        const unsigned long parsed = wcstoul(build.c_str(), nullptr, 10);
+        if (parsed <= 0xFFFFFFFFul)
+            d.buildNumber = static_cast<uint32_t>(parsed);
+    }
 
     // Windows 11 的 ProductName 仍写 "Windows 10"（微软历史遗留），
     // 所以家族号一律以 build 为准：>= 22000 就是 11。

@@ -27,6 +27,7 @@ struct Prepared {
 };
 struct Choice {
     DiskInfo disk;
+    PartitionInfo target;
     Layout plan;
     bool healthWarning=false;
 };
@@ -56,6 +57,13 @@ struct Session {
         if(!selected() || prepared!=frozen.media || edition!=frozen.edition) return false;
         const auto& t=targets[disk];
         return sameDevice(frozen.target.disk,t.disk) && sameLayout(frozen.target.disk,t.disk) &&
+            t.target.partNumber==frozen.target.target.partNumber &&
+            t.target.offsetBytes==frozen.target.target.offsetBytes &&
+            t.target.sizeBytes==frozen.target.target.sizeBytes &&
+            t.target.guid==frozen.target.target.guid &&
+            t.target.mbrSignature==frozen.target.target.mbrSignature &&
+            t.target.volumeName==frozen.target.target.volumeName &&
+            t.target.letter==frozen.target.target.letter &&
             samePlan(frozen.target.plan,t.plan) && frozen.target.healthWarning==t.healthWarning;
     }
     void resetTarget() {targets.clear();disk=-1;}

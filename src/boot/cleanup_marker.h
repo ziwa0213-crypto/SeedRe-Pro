@@ -1,5 +1,5 @@
 #pragma once
-// 首启清理的结果标记（%ProgramData%\SeedRecover\boot-cleanup.done）与启动 cmd 契约。
+// 首启清理的结果标记（%SystemDrive%\SeedRecover\State\boot-cleanup.done）与启动 cmd 契约。
 //
 // 0.9.96 的缺口：清理失败（NVRAM 只读/写满）时也写 "done"，而 Startup 里的
 // SeedRecover-RestoreBoot.cmd 只看“文件存在”就自删 —— 失败被静默吞掉：用户看不到
@@ -38,7 +38,7 @@ inline bool CleanupMarkerSaysOk(const char* text) {
 //   * 无标记 → 启动 helper；helper 完成后按标记决定自删/保留。
 inline constexpr char kFirstBootCleanupCmd[] =
     "@echo off\r\n"
-    "set \"D=%ProgramData%\\SeedRecover\"\r\n"
+    "set \"D=%SystemDrive%\\SeedRecover\\State\"\r\n"
     "if not exist \"%D%\\boot-cleanup.done\" goto run\r\n"
     "findstr /C:\"ok=1\" \"%D%\\boot-cleanup.done\" >nul 2>&1\r\n"
     "if errorlevel 1 goto :eof\r\n"

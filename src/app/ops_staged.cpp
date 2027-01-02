@@ -8,6 +8,7 @@
 #include "shortcut.h"
 #include "swapleft.h"
 #include "staged_identity.h"
+#include "plugin_ops.h"
 #include "universal.h"
 
 #include <windows.h>
@@ -79,6 +80,7 @@ struct StageCtx {
     int eaIndex = 0;              // EA 修复子镜像 index（0 = 镜像里没有）
     int reparseScan = -1;         // 重解析点预检：-1 未扫描 / 0 干净 / 2 不可用
     int efsScan = -1;             // EFS 预检：同上
+    bool dataImage = false;       // 空分区/数据分区镜像（无 Windows 系统文件）
     bool inPlace = false;         // 就地还原（不写契约、不部署引导、不重启）
     std::string inplaceWhy;       // 判定就地还原的依据（写日志用）
 
@@ -192,6 +194,44 @@ int StageRestoreImpl(const RestoreRequest& req, std::string& err,
     if (rc != 0) return rc;
     if (cancelledAtBoundary(0, "prepare")) return 6;
     if (ctx.inPlace) return RestoreInPlace(ctx);
+    {
+        std::string pluginBoot;
+        if (!EnsureNoActivePluginBootLease(pluginBoot)) {
+            err = std::string(Tr("检测到尚未结束的插件启动任务，本次操作尚未修改目标：")) +
+                  "\n" + pluginBoot;
+            LogError(err);
+            ProgressDone("restore", "failed");
+            return 1;
+        }
+    }
+    // 2026-12-12：暂存/菜单路径在解压、写任务、改 BCD、动 ESP 之前先确认
+    // 救援资产。单文件缓存内层 EXE 没有 bootfiles 时，旧实现会先删 ESP 旧
+    // 载荷，再在 CopyFileW 处失败（err=3），留下不可启动的残骸。
+    {
+        const std::wstring ae = BootAssetDirFor(ContractDir());
+        std::wstring missing;
+        for (const wchar_t* rel :
+             {L"bootfiles\\vmlinuz-zjrestore",
+              L"bootfiles\\initramfs-zjrestore.cpio.gz"}) {
+            const std::wstring p = ae + L"\\" + rel;
+            if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES)
+                missing += std::wstring(rel) + L"; ";
+        }
+        if (!missing.empty()) {
+            std::string detail;
+            for (wchar_t ch : missing)
+                detail.push_back(static_cast<char>(ch));
+            LogError("rescue asset preflight failed: dir=" + W2U(ae) +
+                     " missing=" + detail);
+            err = Tr("程序包不完整：缺少救援资产。请从原始单文件启动，"
+                     "或使用包含 bootfiles 的完整解压目录。");
+            LogError(err);
+            ProgressDone("restore", "failed");
+            return 4;
+        }
+        LogInfo("rescue assets: dir=" + W2U(ae) +
+                " kernel=yes initramfs=yes");
+    }
     rc = ExtractNewSystem(ctx);  // 内部按 req.engine == "swap" 自行判断
     if (rc != 0) return rc;
     if (cancelledAtBoundary(98, "before-contract")) return 6;
@@ -393,25 +433,22 @@ static int RestorePreflight(StageCtx& c) {
                         std::to_string(eaIndex));
         }
     }
-    // 0.7) 镜像内容预检（I-1，2026-10-06 实测定稿；docs/19 批次 G + 2026-11-06）
-    //   **完整系统镜像必须同时有**：
-    //     `\Windows\system32\winload.exe`   （Win7+ 的加载器）
-    //     `\Windows\System32\config\SYSTEM` （目标系统的注册表）
-    //   缺 winload = Vista 以前（XP/2003/2000/98）/ 安装源 / 残镜像；
-    //   有 winload 但缺 SYSTEM = 安装源（install.wim/esd）或只含部分文件的
-    //   合成镜像 —— 还原后必然 0xc000000f，用户会当成产品 bug。两者都在
-    //   **写契约/重启之前**拒绝。
+    // 0.7) 镜像内容预检（I-1，2026-10-06 实测定稿；docs/19 批次 G + 2026-11-06；
+    //      2026-12-24 空分区/数据分区支持修订）
+    //   · 完整系统镜像必须同时有：
+    //       `\Windows\system32\winload.exe`   （Win7+ 的加载器）
+    //       `\Windows\System32\config\SYSTEM` （目标系统的注册表）
+    //   · 两者都没有 = 空分区/数据分区镜像：合法镜像，按数据分区就地还原
+    //     （不要求 winload、不修引导、不动 ESP/EA、不保留旧系统）。
+    //   · 有 winload 无 SYSTEM = 安装源（install.wim/esd）或残缺系统；
+    //     有 SYSTEM 无 winload = Vista 以前或残缺系统。这两类仍在写盘前拒绝，
+    //     避免把安装源当系统还原后 0xc000000f。
     //   ⚠️ 判据只看 wimlib 元数据目录表，不靠文件名/大小猜；**查询失败一律
-    //   放行**（加密容器等），宁可交给救援层兜底，也不把合法镜像挡在门外。
-    //   ⚠️ 救援层还有同款兜底（双保险；老契约/绕过此检查时仍安全）。
+    //   放行**（加密容器等），宁可交给后续兜底，也不把合法镜像挡在门外。
     {
         const int eff = req.index < 1 ? 1 : req.index;
-        bool winload = false;
-        bool hasSystem = false;
-        const bool winloadKnown = ImageHasWinload(req.image, eff, &winload) == 0;
-        const bool systemKnown = ImageHasSystemHive(req.image, eff, &hasSystem) == 0;
-        switch (ClassifySystemImage(winloadKnown, winload, systemKnown, hasSystem)) {
-        case SystemImageKind::kNotWin7Plus:
+        switch (ClassifyImageForRestore(req.image, eff)) {
+        case RestoreImageKind::kNotWin7Plus:
             err = Tr("该镜像不是 Windows 7 及以上的系统镜像（缺少 "
                      "\\Windows\\system32\\winload.exe；Vista 以前系统 / 安装源"
                      "/ 不完整镜像均不支持还原），已中止，未动目标分区。");
@@ -419,7 +456,7 @@ static int RestorePreflight(StageCtx& c) {
             AppendHistory("restore-rejected", req.image, req.image, 0,
                           "not a win7+ system image (no winload.exe)");
             return 4;
-        case SystemImageKind::kNotRestorable:
+        case RestoreImageKind::kNotRestorable:
             err = Tr("该镜像不是可还原的系统镜像（缺少 "
                      "\\Windows\\System32\\config\\SYSTEM：安装源镜像（如 "
                      "install.wim/esd）、只含部分文件的合成镜像都不支持还原），"
@@ -428,13 +465,27 @@ static int RestorePreflight(StageCtx& c) {
             AppendHistory("restore-rejected", req.image, req.image, 0,
                           "not a restorable system image (no config/SYSTEM)");
             return 4;
-        case SystemImageKind::kOk:
+        case RestoreImageKind::kDataOrEmpty:
+            c.dataImage = true;
+            espIndex = 0;
+            eaIndex = 0;
+            LogInfo("image precheck: data/empty partition image (no winload.exe, no config/SYSTEM); "
+                    "in-place data restore, no boot repair");
+            break;
+        case RestoreImageKind::kSystem:
             break;
         }
     }
     // 0.9) 异机还原前置检查（2026-10-21，0.9）：仅 Win10/11；只允许 Windows
     //      侧路径（A 引擎 / PE 就地）；x64 镜像需 64 位环境（DISM 才能服务）。
     if (req.universal) {
+        if (c.dataImage) {
+            err = Tr("异机还原仅适用于 Windows 系统镜像；空分区或数据分区镜像请直接就地还原。");
+            LogError("universal restore rejected for data/empty image");
+            AppendHistory("restore-rejected", req.image, req.image, 0,
+                          "universal restore requested for data image");
+            return 4;
+        }
         if (menuEntry) {
             err = Tr("「安装菜单」不支持异机还原（菜单项在 Linux 救援层执行，"
                      "无法注入启动驱动）。请直接执行还原并勾选异机还原。");
@@ -495,7 +546,7 @@ static int RestorePreflight(StageCtx& c) {
     efsScan = -1;
     // 注意：engine 为空 = 文档里的默认 B 引擎（block）——不能只认字面量 "block"，
     // 否则 CLI 不传 --engine 时既跳过 EFS/重解析点预检、也跳过下面的解密。
-    if (req.engine != "swap" && !encImage) {
+    if (!c.dataImage && req.engine != "swap" && !encImage) {
         WimEngine eng;
         std::vector<std::wstring> bad;
         size_t encrypted = 0;
@@ -505,8 +556,8 @@ static int RestorePreflight(StageCtx& c) {
         if (frc == 0 && !bad.empty()) {
             err = Tr("镜像里含 Linux 恢复环境无法写回的重解析点（如「") +
                   W2U(bad[0]) +
-                  Tr("」）—— 用「重启后清空还原」会中止并留下半成品。请改选「先解压"
-                     "再重启」，或进 PE 模式就地还原；也可用新版软件重新备份后再试。");
+                  Tr("」）—— 用「清洁恢复系统」会中止并留下半成品。请改选「系统留旧"
+                     "装新」，或进 PE 模式就地还原；也可用新版软件重新备份后再试。");
             LogError("image has unsettable reparse point(s): " +
                      W2U(bad[0]) + " (" + std::to_string(bad.size()) +
                      " found; rejected before touching target)");
@@ -518,7 +569,7 @@ static int RestorePreflight(StageCtx& c) {
         if (frc == 0 && encrypted > 0) {
             err = Tr("镜像里含 EFS 加密文件（") + std::to_string(encrypted) +
                   Tr(" 个），Linux 恢复环境无法还原其内容（还原后这些文件会是"
-                     "空的）。请改选「先解压再重启」，或进 PE 模式就地还原。");
+                     "空的）。请改选「系统留旧装新」，或进 PE 模式就地还原。");
             LogError("image has EFS-encrypted entries: " +
                      std::to_string(encrypted) +
                      " (rejected before touching target; Linux apply would "
@@ -756,7 +807,39 @@ static int RestorePreflight(StageCtx& c) {
     LogInfo(std::string("restore path: ") +
             (inPlace ? "in-place" : (menuEntry ? "menu-entry" : "staged-reboot")) +
              (inplaceWhy.empty() ? "" : " (" + inplaceWhy + ")"));
+    if (c.dataImage) {
+        if (!inPlace) {
+            err = Tr("这是空分区或数据分区镜像，不是可启动的 Windows 系统镜像；"
+                     "只能在目标分区未被占用时就地还原（例如在 PE 中，"
+                     "或关闭占用目标分区的程序后重试）。");
+            LogError("data/empty image restore requires in-place access (" +
+                     inplaceWhy + "); target untouched");
+            AppendHistory("restore-rejected", req.image, req.image, 0,
+                          "data image target busy or running system");
+            return 4;
+        }
+        if (req.keepOld || req.preserveOld) {
+            err = Tr("空分区或数据分区镜像不支持保留旧系统；请取消“保留旧系统”后重试。");
+            LogError("data/empty image restore rejected: keep-old requested");
+            AppendHistory("restore-rejected", req.image, req.image, 0,
+                          "keep-old requested for data image");
+            return 4;
+        }
+        // 数据/空分区镜像绝不修引导、不动 ESP/EA、不改机器名；按普通分区
+        // 文件写入处理（格式化或保留文件取决于 formatTarget/overlayTarget）。
+        req.repairBoot = false;
+        req.computerName.clear();
+        LogInfo("data/empty image restore: repairBoot disabled, in-place only");
+    }
     if (inPlace) {
+        if (req.overlayTarget) {
+            if (req.preserveOld || req.keepOld || req.formatTarget) {
+                err = Tr("直接恢复系统不能与保留旧系统或格式化同时使用；已中止。");
+                LogError(err);
+                return 4;
+            }
+            LogInfo("in-place overlay requested: existing files kept; no format/clear");
+        }
         const InPlacePreservePolicy policy = ResolveInPlacePreservePolicy(
             req.keepOld, req.preserveOld, req.formatTarget);
         req.preserveOld = policy.preserveOld;
@@ -783,6 +866,10 @@ static int RestorePreflight(StageCtx& c) {
                     "free=" + std::to_string(space.freeBytes) +
                     " required=" + std::to_string(space.required));
         }
+    } else if (req.overlayTarget) {
+        err = Tr("直接恢复系统只适用于就地/PE 还原，不能用于暂存重启。");
+        LogError(err);
+        return 4;
     } else if (ImageNeedsLocalCopy(NormalizeResolvedPath(imagePath))) {
         // GUI placement already copies external images.  Other callers must
         // not stage an optical/USB/network path that cannot survive reboot.
@@ -800,8 +887,8 @@ static int RestorePreflight(StageCtx& c) {
     }
     // 异机还原只能走 Windows 侧路径：暂存的 B 引擎（Linux apply）没有 DISM。
     if (!inPlace && req.universal && req.engine != "swap") {
-        err = Tr("异机还原不支持「重启后清空还原」（B 引擎在 Linux 里执行，无法注入"
-                 "启动驱动）。请改选「先解压再重启」——不需要进 PE。");
+        err = Tr("异机还原不支持「清洁恢复系统」（B 引擎在 Linux 里执行，无法注入"
+                 "启动驱动）。请改选「系统留旧装新」——不需要进 PE。");
         LogError(err);
         return 4;
     }
@@ -1323,10 +1410,9 @@ static int ExtractNewSystem(StageCtx& c) {
                 }
                 LogInfo("A-engine: keepold marker written to target root");
             }
-            // 2. 部署完整程序到 ~new 下的 Program Files\SeedRecover（行末不能以
+            // 2. 部署完整程序到 ~new 下的单一产品目录 SeedRecover（行末不能以
             //    \ 结尾 —— 反斜杠会把下一行吃进注释，导致 progDst "未声明"）
-            const std::wstring progDst =
-                newDir + L"\\Program Files\\SeedRecover";
+            const std::wstring progDst = newDir + L"\\SeedRecover";
             // The deployed copy must be complete even when the current run is a
             // single-file cache that has not materialized rescue/foreign-arch
             // assets yet.
@@ -1347,8 +1433,7 @@ static int ExtractNewSystem(StageCtx& c) {
                     newDir + L"\\Users\\Public\\Desktop";
                 CreateDirectoryW(pubDesk.c_str(), nullptr);
                 const std::wstring lnkTarget =
-                    target.letter +
-                    L":\\Program Files\\SeedRecover\\SeedRecoverUI.exe";
+                    target.letter + L":\\SeedRecover\\SeedRecoverUI.exe";
                 std::wstring lnkPath;
                 if (CreateShortcut(pubDesk, L"SeedRecover", lnkTarget, L"",
                                    lnkPath)) {
@@ -1363,7 +1448,7 @@ static int ExtractNewSystem(StageCtx& c) {
                 //    启动文件夹在用户首次登录后才执行，执行完自删。
                 const std::wstring appScript =
                     L"@echo off\r\n"
-                    L"start \"\" \"%SystemDrive%\\Program Files\\SeedRecover\\SeedRecoverUI.exe\"\r\n"
+                    L"start \"\" \"%SystemDrive%\\SeedRecover\\SeedRecoverUI.exe\"\r\n"
                     L"del /f /q \"%~f0\" >nul 2>&1\r\n";
                 std::string slog;
                 if (WriteStartupCmd(newDir, L"zj-firstboot-app.cmd", appScript,
@@ -1645,9 +1730,35 @@ static int InstallStagedBoot(StageCtx& c) {
     const bool menuEntry = c.menuEntry;
     PartitionInfo& target = c.target;
     const std::wstring& exeDir = c.exeDir;
+    // 引导层前的最后一道源资产门禁（正常已在 StageRestoreImpl 提前拦截；
+    // 这里防早检后目录被清理/移动）。assetDir 复用给下面 UEFI/BIOS 部署。
+    const std::wstring assetDir = BootAssetDirFor(exeDir);
+    {
+        std::wstring missing;
+        for (const wchar_t* rel :
+             {L"bootfiles\\vmlinuz-zjrestore",
+              L"bootfiles\\initramfs-zjrestore.cpio.gz"}) {
+            const std::wstring p = assetDir + L"\\" + rel;
+            if (GetFileAttributesW(p.c_str()) == INVALID_FILE_ATTRIBUTES)
+                missing += std::wstring(rel) + L"; ";
+        }
+        if (!missing.empty()) {
+            std::string detail;
+            for (wchar_t ch : missing)
+                detail.push_back(static_cast<char>(ch));
+            LogError("rescue asset preflight failed at boot layer: dir=" +
+                     W2U(assetDir) + " missing=" + detail);
+            err = Tr("程序包不完整：缺少救援资产。请从原始单文件启动，"
+                     "或使用包含 bootfiles 的完整解压目录。");
+            LogError(err);
+            ProgressDone("restore", "failed");
+            return 4;
+        }
+    }
     // 引导资产（bootfiles\）单独定位：单文件版在解包目录、安装版在 exe 目录，
     // 与"软件家目录" c.exeDir（可能已 settle 到数据盘）不是同一回事（docs/34 P0）。
-    const std::wstring assetDir = BootAssetDir();
+    // 引导资产（bootfiles\）已在暂存前定位并预检；这里复用同一个根，
+    // 不重新走 BootAssetDir()，避免 settle 后目录变化。
     const std::wstring& swapNewDir = c.swapNewDir;
     // 2026-12-06 用户定稿：等待时间按**目标系统**原来的值保留；新盘/目标
     // 没有 BCD 时统一 0。不能用正在运行的主机值——从旧机装到新盘会把旧机
@@ -2211,6 +2322,15 @@ int StageColdBackup(const ColdBackupRequest& req, std::string& err,
     if (PathOnSystemDrive(dest)) {
         err = Tr("冷备份镜像不能放在准备备份的系统分区；请选择另一个本地分区");
         return 4;
+    }
+    {
+        std::string pluginBoot;
+        if (!EnsureNoActivePluginBootLease(pluginBoot)) {
+            err = std::string(Tr("检测到尚未结束的插件启动任务，本次操作尚未修改目标：")) +
+                  "\n" + pluginBoot;
+            LogError(err);
+            return 1;
+        }
     }
     const auto disks = EnumerateDisks();
     bool foundSrc = false, foundDst = false;

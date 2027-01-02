@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <winioctl.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 
@@ -15,19 +16,24 @@
 namespace seedrecover {
 namespace {
 
-// UEFI 模板里的两个 16B 分区 GUID 占位（= GUID 的内存布局：Data1/2/3 小端）。
+// UEFI 模板里的分区与物理盘 GUID 占位（= GUID 的内存布局：Data1/2/3 小端）。
 //   ESP 卷：{096c9e09-71fe-401a-8e0e-f0bee1d46018}（模板里出现 5 次）
 //   系统卷：{51157e2a-0001-4a11-9e00-5a175a175a17}（模板里出现 10 次）
+//   物理盘：{30a826fe-ab16-471f-b8bc-7c8a9de61567}（13 个 BCD 设备记录）
 const unsigned char kEspPlaceholder[16] = {0x09, 0x9e, 0x6c, 0x09, 0xfe, 0x71,
                                            0x1a, 0x40, 0x8e, 0x0e, 0xf0, 0xbe,
                                            0xe1, 0xd4, 0x60, 0x18};
 const unsigned char kVolPlaceholder[16] = {0x2a, 0x7e, 0x15, 0x51, 0x01, 0x00,
                                            0x11, 0x4a, 0x9e, 0x00, 0x5a, 0x17,
                                            0x5a, 0x17, 0x5a, 0x17};
+const unsigned char kDiskPlaceholder[16] = {0xfe, 0x26, 0xa8, 0x30, 0x16, 0xab,
+                                              0x1f, 0x47, 0xb8, 0xbc, 0x7c, 0x8a,
+                                              0x9d, 0xe6, 0x15, 0x67};
 
 // 模板里的占位出现次数（模板被改动时日志能立刻看出来）。
 const int kEspHits = 5;
 const int kVolHits = 10;
+const int kDiskHits = 13;
 
 // NTFS 引导扇区固定 512 字节；紧跟其后的引导代码续块固定 4096 字节
 // （与 Windows 自身写入的布局一致，见各调用点注释）。
@@ -626,6 +632,83 @@ int PatchBcdBytes(std::vector<unsigned char>& buf, const unsigned char from[16],
     return hits;
 }
 
+bool PatchUefiBcdTemplate(std::vector<unsigned char>& buf,
+                          const unsigned char espPart[16],
+                          const unsigned char espDisk[16],
+                          const unsigned char volPart[16],
+                          const unsigned char volDisk[16], std::string& detail) {
+    struct Hit {
+        size_t pos;
+        bool esp;
+        bool bcdDevice;
+    };
+    std::vector<Hit> hits;
+    std::vector<size_t> diskPositions;
+    std::vector<size_t> boundDiskPositions;
+    int espParts = 0, volParts = 0, diskSlots = 0;
+    int espDevices = 0, volDevices = 0;
+    static const unsigned char kDeviceHead[8] = {6, 0, 0, 0, 0, 0, 0, 0};
+    static const unsigned char kDeviceSize[8] = {0x48, 0, 0, 0, 0, 0, 0, 0};
+    static const unsigned char kZeroPad[8] = {};
+
+    auto isBcdDevice = [&](size_t pos) {
+        return pos >= 16 && pos + 40 <= buf.size() &&
+               memcmp(buf.data() + pos - 16, kDeviceHead, 8) == 0 &&
+               memcmp(buf.data() + pos - 8, kDeviceSize, 8) == 0 &&
+               memcmp(buf.data() + pos + 16, kZeroPad, 8) == 0 &&
+               memcmp(buf.data() + pos + 24, kDiskPlaceholder, 16) == 0;
+    };
+
+    for (size_t i = 0; i + 16 <= buf.size(); ++i) {
+        if (memcmp(buf.data() + i, kDiskPlaceholder, 16) == 0) {
+            ++diskSlots;
+            diskPositions.push_back(i);
+        }
+        const bool isEsp = memcmp(buf.data() + i, kEspPlaceholder, 16) == 0;
+        const bool isVol = memcmp(buf.data() + i, kVolPlaceholder, 16) == 0;
+        if (!isEsp && !isVol) continue;
+        if (isEsp) ++espParts;
+        if (isVol) ++volParts;
+        const bool dev = isBcdDevice(i);
+        if (isVol && !dev) continue;  // rejected by count below
+        if (dev) {
+            if (isEsp) ++espDevices;
+            else ++volDevices;
+            boundDiskPositions.push_back(i + 24);
+        }
+        hits.push_back({i, isEsp, dev});
+    }
+
+    std::sort(boundDiskPositions.begin(), boundDiskPositions.end());
+    const bool allDisksBound = boundDiskPositions == diskPositions;
+
+    const bool shaped = buf.size() >= kMinBcdFileBytes && espParts == kEspHits &&
+                        volParts == kVolHits && diskSlots == kDiskHits &&
+                        espDevices == 3 && volDevices == 10 &&
+                        allDisksBound &&
+                        hits.size() == (size_t)(kEspHits + kVolHits);
+    if (!shaped) {
+        char why[224];
+        snprintf(why, sizeof(why),
+                 "unexpected UEFI BCD template shape: esp=%d (dev=%d) vol=%d "
+                 "(dev=%d) disk=%d size=%zu",
+                 espParts, espDevices, volParts, volDevices, diskSlots, buf.size());
+        detail = why;
+        return false;
+    }
+
+    // The complete shape is validated before any byte changes. Callers write
+    // this buffer directly to the ESP, so partial binding is never allowed.
+    for (const Hit& hit : hits) {
+        memcpy(buf.data() + hit.pos, hit.esp ? espPart : volPart, 16);
+        if (hit.bcdDevice)
+            memcpy(buf.data() + hit.pos + 24,
+                   hit.esp ? espDisk : volDisk, 16);
+    }
+    detail = "esp-part=5 esp-disk=3 vol-part=10 vol-disk=10";
+    return true;
+}
+
 bool GetVolumeGuidRaw(const std::wstring& volRoot, unsigned char out[16],
                       std::string& log) {
     std::wstring dev = VolumeDev(volRoot);
@@ -658,6 +741,87 @@ bool GetVolumeGuidRaw(const std::wstring& volRoot, unsigned char out[16],
     // GUID 的内存布局就是 BCD 设备元素里的 16 字节（Data1/2/3 小端 + Data4）。
     memcpy(out, &pi.Gpt.PartitionId, 16);
     return true;
+}
+
+bool GetVolumeDiskGuidRaw(const std::wstring& volRoot, unsigned char out[16],
+                          std::string& log) {
+    const std::wstring dev = VolumeDev(volRoot);
+    if (dev.empty()) {
+        log += "disk-guid: bad volume root\n";
+        return false;
+    }
+    HANDLE vh = CreateFileW(dev.c_str(), GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, 0, nullptr);
+    if (vh == INVALID_HANDLE_VALUE) {
+        log += "disk-guid: open " + W2U(dev) + " failed err=" +
+               std::to_string(GetLastError()) + "\n";
+        return false;
+    }
+    const size_t extentCap = sizeof(VOLUME_DISK_EXTENTS) +
+                             31 * sizeof(DISK_EXTENT);
+    std::vector<unsigned char> extBuf(extentCap);
+    DWORD ret = 0;
+    const BOOL gotExtents = DeviceIoControl(
+        vh, IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS, nullptr, 0, extBuf.data(),
+        (DWORD)extBuf.size(), &ret, nullptr);
+    const DWORD extentErr = gotExtents ? 0 : GetLastError();
+    CloseHandle(vh);
+    if (!gotExtents) {
+        log += "disk-guid: IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS failed err=" +
+               std::to_string(extentErr) + "\n";
+        return false;
+    }
+    const auto* ext =
+        reinterpret_cast<const VOLUME_DISK_EXTENTS*>(extBuf.data());
+    if (ext->NumberOfDiskExtents != 1) {
+        log += "disk-guid: volume has " +
+               std::to_string((unsigned long long)ext->NumberOfDiskExtents) +
+               " disk extents (need exactly one)\n";
+        return false;
+    }
+    const DWORD disk = ext->Extents[0].DiskNumber;
+    wchar_t phys[64] = {};
+    swprintf(phys, 64, L"\\\\.\\PhysicalDrive%lu", (unsigned long)disk);
+    HANDLE dh = CreateFileW(phys, GENERIC_READ,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                            OPEN_EXISTING, 0, nullptr);
+    if (dh == INVALID_HANDLE_VALUE) {
+        log += "disk-guid: open physical disk " + std::to_string(disk) +
+               " failed err=" + std::to_string(GetLastError()) + "\n";
+        return false;
+    }
+
+    std::vector<unsigned char> layoutBuf(8192);
+    bool ok = false;
+    for (int attempt = 0; attempt < 3 && !ok; ++attempt) {
+        ret = 0;
+        if (DeviceIoControl(dh, IOCTL_DISK_GET_DRIVE_LAYOUT_EX, nullptr, 0,
+                            layoutBuf.data(), (DWORD)layoutBuf.size(), &ret,
+                            nullptr)) {
+            const auto* layout = reinterpret_cast<const DRIVE_LAYOUT_INFORMATION_EX*>(
+                layoutBuf.data());
+            if (layout->PartitionStyle != PARTITION_STYLE_GPT) {
+                log += "disk-guid: physical disk " + std::to_string(disk) +
+                       " is not GPT\n";
+                break;
+            }
+            memcpy(out, &layout->Gpt.DiskId, 16);
+            ok = true;
+            break;
+        }
+        const DWORD e = GetLastError();
+        if (e == ERROR_INSUFFICIENT_BUFFER && ret > layoutBuf.size() &&
+            ret <= (1u << 20)) {
+            layoutBuf.resize(ret);
+            continue;
+        }
+        log += "disk-guid: IOCTL_DISK_GET_DRIVE_LAYOUT_EX failed err=" +
+               std::to_string(e) + "\n";
+        break;
+    }
+    CloseHandle(dh);
+    return ok;
 }
 
 bool StageBiosBootTree(const std::wstring& destRoot, const std::wstring& winDir,
@@ -893,7 +1057,8 @@ bool EnsureUefiBootFiles(const std::wstring& espRoot,
         }
     }
 
-    // ⑤ BCD：模板里两处分区 GUID 占位替换成真实值
+    // ⑤ BCD：模板里分区 + 物理盘 GUID 必须成套绑定；只换分区而在磁盘字段
+    //    留下占位值，会让 bootmgr/winload 回显 device unknown 并报 0xc000000e。
     const std::wstring bcdDst = msBoot + L"\\BCD";
     std::string bd;
     if (!overwriteBcd && Exists(bcdDst) && BcdFileLooksUsable(bcdDst, bd)) {
@@ -910,35 +1075,32 @@ bool EnsureUefiBootFiles(const std::wstring& espRoot,
             ok = false;
         } else {
             unsigned char espGuid[16] = {}, volGuid[16] = {};
+            unsigned char espDisk[16] = {}, volDisk[16] = {};
             std::string glog;
             const bool g1 = GetVolumeGuidRaw(espRoot, espGuid, glog);
             const bool g2 = GetVolumeGuidRaw(targetRoot, volGuid, glog);
+            const bool gd1 = GetVolumeDiskGuidRaw(espRoot, espDisk, glog);
+            const bool gd2 = GetVolumeDiskGuidRaw(targetRoot, volDisk, glog);
             log += "uefi: guid query esp=" + std::to_string((int)g1) +
-                   " vol=" + std::to_string((int)g2) + "\n" + glog;
-            if (!g1 || !g2) {
-                log += "uefi: cannot build BCD (partition GUID unavailable)\n";
-                err = "cannot resolve GPT partition GUID for ESP/target";
+                   " vol=" + std::to_string((int)g2) +
+                   " esp-disk=" + std::to_string((int)gd1) +
+                   " vol-disk=" + std::to_string((int)gd2) + "\n" + glog;
+            if (!g1 || !g2 || !gd1 || !gd2) {
+                log += "uefi: cannot build BCD (partition/disk GUID unavailable)\n";
+                err = "cannot resolve GPT partition/disk GUID for ESP/target";
                 ok = false;
             } else {
-                // 模板占位若恰好等于本机真实 GUID（同机验收/测试盘），替换次数应为 0。
-                const bool espSame = memcmp(kEspPlaceholder, espGuid, 16) == 0;
-                const bool volSame = memcmp(kVolPlaceholder, volGuid, 16) == 0;
-                const int want1 = espSame ? 0 : kEspHits;
-                const int want2 = volSame ? 0 : kVolHits;
-                const int n1 = PatchBcdBytes(tpl, kEspPlaceholder, espGuid);
-                const int n2 = PatchBcdBytes(tpl, kVolPlaceholder, volGuid);
-                char line[192];
-                snprintf(line, sizeof(line),
-                         "uefi: BCD guid patch esp=%d/%d vol=%d/%d%s\n", n1,
-                         want1, n2, want2,
-                         (espSame || volSame) ? " (template already matches)" : "");
-                log += line;
-                if (n1 != want1 || n2 != want2)
-                    log += "uefi: WARN placeholder count unexpected (template changed?)\n";
-                if (WriteAll(bcdDst, tpl.data(), tpl.size()))
+                std::string patchDetail;
+                if (!PatchUefiBcdTemplate(tpl, espGuid, espDisk, volGuid, volDisk,
+                                          patchDetail)) {
+                    log += "uefi: template rejected: " + patchDetail + "\n";
+                    err = "uefi.bcd template has invalid device records";
+                    ok = false;
+                } else if (WriteAll(bcdDst, tpl.data(), tpl.size())) {
+                    log += "uefi: BCD devices patch " + patchDetail + "\n";
                     log += "uefi: BCD <- template (" + std::to_string(tpl.size()) +
                            "B)\n";
-                else {
+                } else {
                     log += "uefi: write BCD failed err=" +
                            std::to_string(GetLastError()) + "\n";
                     err = "write ESP BCD failed";

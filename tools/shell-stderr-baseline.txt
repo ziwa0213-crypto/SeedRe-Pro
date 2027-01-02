@@ -9,3 +9,5 @@
 8	bootfiles/zjlog.sh
 0	bootfiles/zjtarget.sh
 77	bootfiles/alpine/init
+0	bootfiles/zjbootdispatch.sh
+0	bootfiles/zj-plugin-complete.sh

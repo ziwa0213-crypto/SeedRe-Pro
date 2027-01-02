@@ -213,6 +213,15 @@ int ImageHasSystemHive(const std::wstring& path, int index, bool* exists) {
                                exists);
 }
 
+RestoreImageKind ClassifyImageForRestore(const std::wstring& path, int index) {
+    bool winload = false;
+    bool hasSystem = false;
+    const int eff = index < 1 ? 1 : index;
+    const bool winloadKnown = ImageHasWinload(path, eff, &winload) == 0;
+    const bool systemKnown = ImageHasSystemHive(path, eff, &hasSystem) == 0;
+    return ClassifyRestoreImage(winloadKnown, winload, systemKnown, hasSystem);
+}
+
 std::wstring ResolveImagePlain(const std::wstring& path, ProgressFn progress,
                                std::wstring& err, bool* temp) {
     err.clear();

@@ -65,28 +65,28 @@ class WizardGuiTest : public CMainForm {
         VERIFY_UI(c->IsVisible() && c->IsEnabled() && c->Activate());
     }
     void quickControls() {
-        // Inject synthetic selections, without entering the real scan/prepare/start handlers.
+        // Inject a synthetic PE image, without entering the real scan/prepare/start handlers.
         using wizard::Page;
         using wizard::Task;
         namespace q=seedrecover::quick;
         VERIFY_UI(ctrl(L"QuickTask")->IsVisible() && ctrl(L"QuickTask")->IsEnabled());
         m_pe=false;
         OpenTask(Task::Quick);
-        VERIFY_UI(!ctrl(L"QuickRead")->IsEnabled() && !m_flow.partition && !m_flow.acceptDrop());
+        VERIFY_UI(!ctrl(L"QuickRead")->IsVisible() && !ctrl(L"QuickEditionBox")->IsVisible() &&
+                  !m_flow.partition && !m_flow.acceptDrop());
         show(L"quick-desktop");
         q::Iso iso;
-        iso.path=L"E:\\ISO\\Windows 11.iso";
+        iso.path=L"E:\\sources\\install.wim";
         iso.entry.firstEntryPath=L"sources\\install.wim";
         iso.entry.totalBytes=5*q::GiB;
         m_quick.found.push_back(iso);
-        iso.path=L"E:\\Win10.iso";
-        m_quick.found.push_back(iso);
         m_quick.iso=0;
         RebuildQuick();UpdateMainAction();
-        VERIFY_UI(!ctrl(L"QuickRead")->IsEnabled() && !m_flow.canNext());
+        VERIFY_UI(!ctrl(L"QuickRead")->IsVisible() && !m_flow.canNext());
         m_pe=true;UpdateMainAction();SetIdleStatus();
-        VERIFY_UI(ctrl(L"QuickRead")->IsEnabled() && !ctrl(L"NextBtn")->IsVisible());
-        show(L"quick-iso");
+        VERIFY_UI(!ctrl(L"QuickRead")->IsVisible() && !ctrl(L"QuickIsoBox")->IsVisible() &&
+                  !ctrl(L"NextBtn")->IsVisible());
+        show(L"quick-source");
         auto media=std::make_shared<q::Prepared>();
         media->owner=std::make_shared<q::Staging>();
         media->iso=m_quick.found.front();
@@ -99,15 +99,19 @@ class WizardGuiTest : public CMainForm {
         m_quick.prepared=media;
         m_quick.edition=0;
         RebuildQuick();UpdateMainAction();SetIdleStatus();
-        VERIFY_UI(ctrl(L"QuickEditionBox")->IsVisible() && m_flow.canNext());
-        VERIFY_UI(static_cast<CComboUI*>(ctrl(L"QuickEditionBox"))->SelectItem(1,false,true));
-        VERIFY_UI(m_quick.edition==1 && m_flow.canNext() && !m_flow.partition);
-        show(L"quick-editions");
+        VERIFY_UI(!ctrl(L"QuickEditionBox")->IsVisible() && m_flow.canNext() && !m_flow.partition);
+        show(L"quick-source-ready");
         DiskInfo disk;
         disk.index=7;disk.serial=L"TEST-0007";disk.sizeBytes=512*q::GiB;disk.model=L"Sample SSD";
         disk.parts=m_parts;
         for(auto& p:disk.parts) {p.diskIndex=7;p.isSystem=false;}
-        m_quick.targets.push_back({disk,q::layout(disk,true,edition.sizeBytes),false});
+        PartitionInfo target=disk.parts.front();
+        target.partNumber=1;target.offsetBytes=1*q::GiB;target.sizeBytes=256*q::GiB;
+        target.letter=L"C";target.fs=L"NTFS";target.volumeName=L"\\\\?\\Volume{12345678-1234-1234-1234-123456789abc}\\";
+        target.guid=L"12345678-1234-1234-1234-123456789abc";
+        auto plan=q::layout(disk,true,edition.sizeBytes);
+        plan.valid=true;plan.systemGb=256;plan.data=false;
+        m_quick.targets.push_back({disk,target,plan,false});
         ChangePage(Page::Partition);
         auto* disks=static_cast<CComboUI*>(ctrl(L"QuickDiskBox"));
         VERIFY_UI(disks->GetCount()==2 && disks->GetCurSel()==0 && !m_flow.canNext());
@@ -133,10 +137,8 @@ class WizardGuiTest : public CMainForm {
         press(L"NextBtn");VERIFY_UI(!m_flow.checked);
         press(L"BackBtn");press(L"BackBtn");
         VERIFY_UI(m_flow.page==Page::File);
-        VERIFY_UI(static_cast<CComboUI*>(ctrl(L"QuickEditionBox"))->SelectItem(0,false,true));
+        VERIFY_UI(!ctrl(L"QuickEditionBox")->IsVisible() && !ctrl(L"QuickIsoBox")->IsVisible());
         VERIFY_UI(m_quick.targets.empty() && m_quick.disk==-1 && !m_flow.partition);
-        VERIFY_UI(static_cast<CComboUI*>(ctrl(L"QuickIsoBox"))->SelectItem(1,false,true));
-        VERIFY_UI(!m_quick.prepared && !m_flow.canNext() && !m_flow.checked);
         press(L"HomeBtn");
         VERIFY_UI(m_quick.found.empty() && !m_quick.selected());
     }
@@ -445,9 +447,9 @@ public:
 void quickMediaFixture(const std::wstring& home,const std::wstring& wim) {
     namespace q=seedrecover::quick;
     const auto dir=home+L"\\isolated";
-    const auto nested=dir+L"\\images";
+    const auto nested=dir+L"\\sources";
     VERIFY_UI(::CreateDirectoryW(dir.c_str(),nullptr) && ::CreateDirectoryW(nested.c_str(),nullptr));
-    const auto iso=nested+L"\\sample.ISO";
+    const auto source=nested+L"\\install.wim";
     FILE* f=_wfopen(wim.c_str(),L"rb");
     VERIFY_UI(f && !fseek(f,0,SEEK_END));
     const auto bytes=ftell(f);
@@ -456,10 +458,8 @@ void quickMediaFixture(const std::wstring& home,const std::wstring& wim) {
     std::vector<uint8_t> image(bytes);
     VERIFY_UI(fread(image.data(),1,image.size(),f)==image.size());
     fclose(f);
-    IsoBuilder builder;
-    builder.Make({{"INSTALL.WIM;1",image}});
-    f=_wfopen(iso.c_str(),L"wb");
-    VERIFY_UI(f && fwrite(builder.data.data(),1,builder.data.size(),f)==builder.data.size());
+    f=_wfopen(source.c_str(),L"wb");
+    VERIFY_UI(f && fwrite(image.data(),1,image.size(),f)==image.size());
     fclose(f);
     const auto bad=dir+L"\\not-windows.iso";
     f=_wfopen(bad.c_str(),L"wb");VERIFY_UI(f);fputs("fake",f);fclose(f);
@@ -478,15 +478,14 @@ void quickMediaFixture(const std::wstring& home,const std::wstring& wim) {
     WimEngine engine;
     VERIFY_UI(engine.ok() && engine.Verify(prepared.file.canonicalPath,{})==0);
     const auto temp=prepared.file.canonicalPath;
-    for(const auto& name:{iso,temp}) {
+    for(const auto& name:{temp}) {
         HANDLE writer=CreateFileW(name.c_str(),GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
             nullptr,OPEN_EXISTING,0,nullptr);
         VERIFY_UI(writer==INVALID_HANDLE_VALUE && GetLastError()==ERROR_SHARING_VIOLATION);
     }
     VERIFY_UI(GetFileAttributesW(temp.c_str())!=INVALID_FILE_ATTRIBUTES);
     prepared={};
-    VERIFY_UI(GetFileAttributesW(temp.c_str())==INVALID_FILE_ATTRIBUTES);
-    VERIFY_UI(GetFileAttributesW(iso.c_str())!=INVALID_FILE_ATTRIBUTES);
+    VERIFY_UI(GetFileAttributesW(temp.c_str())!=INVALID_FILE_ATTRIBUTES);
     auto changed=found[0];++changed.identity.fileBytes;
     VERIFY_UI(!q::readInstallFile(changed,prepared,ok,why) && !prepared.owner);
     auto cancelled=[](int pct,const std::wstring&){return pct<98;};
@@ -498,7 +497,7 @@ void quickMediaFixture(const std::wstring& home,const std::wstring& wim) {
     int calls=0;
     q::RunQuickInstall({},[&](int,const std::wstring&){++calls;return true;},result);
     VERIFY_UI(!result.success && !result.touched && calls==0 && !result.reason.empty());
-    printf("PASS: isolated ISO discovery, two WIM editions, full verification, cleanup, cancellation, unconfirmed refusal\n");
+    printf("PASS: isolated PE WIM discovery, two WIM editions, full verification, cancellation, unconfirmed refusal\n");
 }
 
 int wmain(int argc,wchar_t** argv) {

@@ -2,14 +2,18 @@
 
 #include "i18n.h"
 #include "logger.h"
+#include "pathutil.h"
 #include "selfarch.h"
 
 #include <windows.h>
 
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <cwctype>
+#include <limits>
+#include <vector>
 
 namespace {
 
@@ -34,6 +38,23 @@ std::string ToUtf8(const std::wstring& w) {
         WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, &s[0], n, nullptr,
                             nullptr);
     return s;
+}
+
+std::string FormatUtf8Message(const char* fmt, ...) {
+    va_list args;
+    va_start(args, fmt);
+    va_list measure;
+    va_copy(measure, args);
+    const int needed = vsnprintf(nullptr, 0, fmt, measure);
+    va_end(measure);
+    if (needed < 0) {
+        va_end(args);
+        return std::string(fmt ? fmt : "");
+    }
+    std::vector<char> buf(static_cast<size_t>(needed) + 1);
+    vsnprintf(buf.data(), buf.size(), fmt, args);
+    va_end(args);
+    return std::string(buf.data(), static_cast<size_t>(needed));
 }
 
 // 写探针：能建并删掉临时文件 = 目录可写（只读介质/U盘写保护会失败）。
@@ -68,35 +89,6 @@ bool IsRunningInPe() {
         return false;
     RegCloseKey(h);
     return true;
-}
-
-// 已安装的程序目录 = `<ProgramFiles>\SeedRecover`（规则 ①）。
-// 注意 WOW64：32 位进程读到 `%ProgramFiles%` 仍是**原生** 64 位目录，与我们部署
-// 程序时写的 `C:\Program Files\SeedRecover` 一致（不用 %ProgramFiles(x86)%）。
-std::wstring ProgramFilesSeedRecoverDir() {
-    wchar_t pf[MAX_PATH] = {};
-    DWORD n = GetEnvironmentVariableW(L"ProgramFiles", pf, MAX_PATH);
-    std::wstring base;
-    if (n > 0 && n < MAX_PATH) {
-        base = pf;
-    } else {
-        wchar_t win[MAX_PATH] = {};
-        DWORD wl = GetWindowsDirectoryW(win, MAX_PATH);
-        if (wl < 2 || win[1] != L':')
-            return {};
-        base = std::wstring(1, win[0]) + L":\\Program Files";
-    }
-    while (!base.empty() && base.back() == L'\\')
-        base.pop_back();
-    const std::wstring current = base + L"\\SeedRecover";
-    // 2026-12-05 品牌改名：旧安装仍在 Program Files\SysRecover 时继续用旧目录，
-    // 新装/升级后优先 SeedRecover；不把旧日志家变成不可写而触发降级。
-    if (GetFileAttributesW(current.c_str()) == INVALID_FILE_ATTRIBUTES) {
-        const std::wstring legacy = base + L"\\Sys" L"Recover";
-        if (GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES)
-            return legacy;
-    }
-    return current;
 }
 
 // 设隐藏属性（用户 2026-10-17："D:\SeedRecover 应设置隐藏"）。幂等，失败留证。
@@ -341,6 +333,98 @@ wchar_t SelectRelocateDriveWithSpace(const std::vector<RelocateSlot>& candidates
     return 0;
 }
 
+bool ImageCopySpaceSufficient(unsigned long long imageBytes,
+                              unsigned long long availableBytes) {
+    if (imageBytes > std::numeric_limits<unsigned long long>::max() -
+                        kImageCopySafetyMarginBytes)
+        return false;
+    return availableBytes >= imageBytes + kImageCopySafetyMarginBytes;
+}
+
+bool CheckImageCopyLocalSpace(const std::wstring& src,
+                              const std::wstring& destDir,
+                              unsigned long long* fileBytes,
+                              unsigned long long* availableBytes,
+                              std::string& error) {
+    if (fileBytes)
+        *fileBytes = 0;
+    if (availableBytes)
+        *availableBytes = 0;
+    error.clear();
+    if (src.empty()) {
+        error = Tr("无法检查镜像暂存空间：镜像路径为空。");
+        return false;
+    }
+    if (destDir.empty()) {
+        error = Tr("无法检查镜像暂存空间：暂存目录为空。");
+        return false;
+    }
+
+    WIN32_FILE_ATTRIBUTE_DATA fad = {};
+    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &fad)) {
+        error = FormatUtf8Message(
+            Tr("无法读取镜像大小：%s（Win32 错误 %lu）。"),
+            ToUtf8(src).c_str(), static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+    if (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+        error = FormatUtf8Message(Tr("镜像路径不是普通文件：%s"),
+                                  ToUtf8(src).c_str());
+        return false;
+    }
+    ULARGE_INTEGER fileSize = {};
+    fileSize.HighPart = fad.nFileSizeHigh;
+    fileSize.LowPart = fad.nFileSizeLow;
+    if (fileBytes)
+        *fileBytes = fileSize.QuadPart;
+
+    std::wstring volumeRoot;
+    if (destDir.size() >= 2 && destDir[1] == L':' &&
+        iswalpha(destDir[0])) {
+        volumeRoot.assign(destDir, 0, 2);
+        volumeRoot += L"\\";
+    } else {
+        wchar_t volume[MAX_PATH + 1] = {};
+        if (GetVolumePathNameW(destDir.c_str(), volume, MAX_PATH + 1))
+            volumeRoot = volume;
+    }
+    if (volumeRoot.empty()) {
+        error = FormatUtf8Message(
+            Tr("无法确定暂存目录所在磁盘：%s（Win32 错误 %lu）。"),
+            ToUtf8(destDir).c_str(), static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    ULARGE_INTEGER avail = {};
+    if (!GetDiskFreeSpaceExW(volumeRoot.c_str(), &avail, nullptr, nullptr)) {
+        error = FormatUtf8Message(
+            Tr("无法读取暂存目录所在磁盘的可用空间：%s（Win32 错误 %lu）。"),
+            ToUtf8(destDir).c_str(), static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+    if (availableBytes)
+        *availableBytes = avail.QuadPart;
+
+    if (fileSize.QuadPart >
+        std::numeric_limits<unsigned long long>::max() -
+            kImageCopySafetyMarginBytes) {
+        error = Tr("镜像大小异常，无法安全计算所需暂存空间。");
+        return false;
+    }
+    const unsigned long long required =
+        fileSize.QuadPart + kImageCopySafetyMarginBytes;
+    if (!ImageCopySpaceSufficient(fileSize.QuadPart, avail.QuadPart)) {
+        error = FormatUtf8Message(
+            Tr("暂存镜像空间不足：镜像约 %.2f GB，含 0.50 GB 安全余量至少需要 %.2f GB；"
+               "暂存目录：%s；实际可用约 %.2f GB。"),
+            fileSize.QuadPart / 1073741824.0,
+            required / 1073741824.0, ToUtf8(destDir).c_str(),
+            avail.QuadPart / 1073741824.0);
+        return false;
+    }
+    return true;
+}
+
 bool IsSettleCandidateDrive(wchar_t letter, wchar_t exeLetter,
                             wchar_t targetLetter) {
     const wchar_t u = (wchar_t)towupper(letter);
@@ -460,77 +544,20 @@ std::wstring LogBaseDir() {
         return g_logHomeOverride;
 
     g_logHomeDegraded = false;
-    const std::wstring appRoot = AppDir();
-    wchar_t win[MAX_PATH] = {};
-    DWORD winLen = GetWindowsDirectoryW(win, MAX_PATH);
-    const std::wstring winDir = winLen ? std::wstring(win, winLen) : std::wstring();
-    const wchar_t sys =
-        (winLen >= 2 && win[1] == L':') ? (wchar_t)towupper(win[0]) : 0;
-    const bool isPe = IsRunningInPe();
-
-    // 规则 ①（用户 2026-10-17）：已安装 → <系统盘>\Program Files\SeedRecover\logs。
-    const std::wstring installDir = ProgramFilesSeedRecoverDir();
-    if (UseInstallDirLogHome(installDir, winDir, isPe)) {
-        const std::wstring logs = installDir + L"\\logs";
-        CreateDirectoryW(logs.c_str(), nullptr);
-        if (DirWritable(logs))
-            return installDir;
+    // One product root owns every persistent file. Never fall back to a
+    // different drive or a second root merely because logging is unavailable.
+    const std::wstring productRoot = ProductRootDir();
+    if (productRoot.empty()) {
+        g_logHomeDegraded = true;
+        return std::wstring();
     }
-
-    // 规则 ②：程序所在文件夹。PE 例外：PE 的 X:\ 是 RAM 盘（重启即失），
-    // 且软件常常就在 X:\ 上 → 跳过它，让日志落数据盘（PIT-105/107 的 PE 行为）。
-    const bool appOnWinDrive = sys != 0 && appRoot.size() >= 2 &&
-                               (wchar_t)towupper(appRoot[0]) == sys;
-    if (DirWritable(appRoot) && !(isPe && appOnWinDrive))
-        return appRoot;
-
-    // 规则 ③：只读介质（光盘/写保护）→ 除系统盘外第一个可写固定分区 \SeedRecover。
-    DWORD mask = GetLogicalDrives();
-    std::vector<wchar_t> order;
-    auto fixedNonSys = [&](wchar_t c) {
-        if (!(mask & (1u << (c - L'A'))))
-            return false;
-        wchar_t drv[4] = {c, L':', L'\\', 0};
-        return GetDriveTypeW(drv) == DRIVE_FIXED &&
-               (wchar_t)towupper(c) != sys;
-    };
-    if (fixedNonSys(L'D'))
-        order.push_back(L'D');  // 与 FindDataDrive 同规则：优先 D:
-    for (wchar_t c = L'C'; c <= L'Z'; ++c)
-        if (fixedNonSys(c) && c != L'D')
-            order.push_back(c);
-    // 两轮：先试**不含 Windows** 的数据盘（PE 下 C: 是离线系统盘，
-    // 还原 C: 时日志会被格式化）；都不行再用含 Windows 的盘。
-    for (int pass = 0; pass < 2; ++pass) {
-        for (wchar_t c : order) {
-            std::wstring drv = std::wstring(1, c) + L":\\";
-            if (pass == 0 && HasWindows(drv))
-                continue;
-            std::wstring base = drv + kCopyDirName;
-            CreateDirectoryW(base.c_str(), nullptr);
-            if (DirWritable(base)) {
-                HideDir(base);  // 盘根目录不留可见的我们自己的文件夹
-                return base;
-            }
-        }
-    }
-
-    // 规则 ④：一个都没有 → 退回程序目录并标记（GUI/CLI 提示日志保不住）。
-    g_logHomeDegraded = true;
-    LogWarn("log home: nowhere writable (app dir + all fixed drives) -> could "
-            "not save logs");
-    return appRoot;
-}
-
-bool UseInstallDirLogHome(const std::wstring& installDir,
-                          const std::wstring& winDir, bool isPe) {
-    if (installDir.size() < 3 || installDir[1] != L':')
-        return false;
-    if (isPe)
-        return false;  // PE 里 Program Files 可能是离线系统盘（还原目标）
-    if (winDir.size() < 2 || winDir[1] != L':')
-        return false;
-    return (wchar_t)towupper(installDir[0]) == (wchar_t)towupper(winDir[0]);
+    const std::wstring logs = productRoot + L"\\logs";
+    CreateDirectoryW(productRoot.c_str(), nullptr);
+    CreateDirectoryW(logs.c_str(), nullptr);
+    g_logHomeDegraded = !DirWritable(logs);
+    if (g_logHomeDegraded)
+        LogWarn("log home is not writable: " + ToUtf8(logs));
+    return productRoot;
 }
 
 bool LogHomeDegraded() { return g_logHomeDegraded; }
@@ -553,26 +580,16 @@ bool MakeDirTree(const std::wstring& dir, int depth = 0) {
 }  // namespace
 
 void EnsureTempDir() {
-    wchar_t buf[MAX_PATH] = {};
-    const DWORD n = GetTempPathW(MAX_PATH, buf);
-    if (n > 0) {
-        std::wstring d(buf, n);
-        while (!d.empty() && (d.back() == L'\\' || d.back() == L'/'))
-            d.pop_back();
-        if (MakeDirTree(d) && DirWritable(d)) return;
-        LogWarn("temp dir unusable: " + ToUtf8(d) +
-                " -> falling back to <Windows>\\Temp");
+    const std::wstring productRoot = ProductRootDir();
+    if (productRoot.empty()) return;
+    const std::wstring temp = productRoot + L"\\Runtime\\Temp";
+    if (!seedrecover::MakeDirTree(temp) || !DirWritable(temp)) {
+        LogWarn("product temp directory is unavailable: " + ToUtf8(temp));
+        return;
     }
-    wchar_t win[MAX_PATH] = {};
-    if (!GetWindowsDirectoryW(win, MAX_PATH)) return;
-    const std::wstring alt = std::wstring(win) + L"\\Temp";
-    if (MakeDirTree(alt) && DirWritable(alt)) {
-        SetEnvironmentVariableW(L"TEMP", alt.c_str());
-        SetEnvironmentVariableW(L"TMP", alt.c_str());
-        LogInfo("temp dir redirected to " + ToUtf8(alt));
-    } else {
-        LogWarn("temp dir fallback failed: " + ToUtf8(alt));
-    }
+    SetEnvironmentVariableW(L"TEMP", temp.c_str());
+    SetEnvironmentVariableW(L"TMP", temp.c_str());
+    LogInfo("temp dir set to " + ToUtf8(temp));
 }
 
 std::string MigrateLogsToLogHome() {

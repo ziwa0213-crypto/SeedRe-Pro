@@ -25,13 +25,8 @@ std::wstring JoinPath(const std::wstring& dir, const std::wstring& name);
 // 递归建目录（已存在且是目录 → 成功；已存在但是文件 → 失败）。返回是否就绪。
 bool MakeDirTree(const std::wstring& dir);
 
-// 「驱动与导出」根目录（PIT-206，用户 2026-11-01）：
-//   安装了 → `<程序目录>\Drivers`；
-//   单文件版（解压到 %LOCALAPPDATA%、但 stub 会设 ZJ_ORIGIN_DIR=单文件所在目录）
-//   → `<单文件目录>\Drivers`，这样用户**看得到**导出的驱动，
-//   而且异机还原的"自动调用"读的也是同一个目录。
-// 判据（PIT-212 起）：**先看 AppDir()\Drivers**（单文件"加驱动"版把驱动打进了
-// 包内，必须优先用它）；没有再看 ZJ_ORIGIN_DIR\Drivers；最后才退回 AppDir()。
+// 「驱动与导出」根目录：统一放在产品根目录的 Drivers 子目录中，所有运行
+// 文件仍属于同一个可见根；不再按单文件原件位置另建第二份。
 std::wstring DriversRoot();
 
 // 当前进程是不是"单文件（便携）运行"：stub 会设 ZJ_ORIGIN_DIR。
@@ -44,8 +39,21 @@ std::wstring PortableOriginDir();
 // 或非便携 → 空串。用于判断“程序本体是否会被本次还原覆盖”。
 std::wstring PortableSourcePath();
 
+// Canonical installed location, derived from ProgramW6432 / ProgramFiles.
+// A standard single-file launch that is not already inside an explicit
+// SeedRecover program folder uses this location. No user-profile, ProgramData,
+// drive-root store, or system temp root is introduced.
+std::wstring DefaultProductRoot();
+
+// The one directory that owns all persistent and temporary product files.
+// Expanded/installed builds use their application directory. A single-file
+// launcher already placed in an explicit SeedRecover folder keeps that folder;
+// a launcher in a drive root or a mixed directory uses DefaultProductRoot().
+std::wstring ProductRootFromOrigin(const std::wstring& originDir);
+std::wstring ProductRootDir();
+
 // 纯逻辑（单测）：单文件源路径是否在目标分区之外。
-// true = 缓存目录（%LOCALAPPDATA%）可以随目标分区一起被覆盖，程序本体仍在别处，
+// true = 缓存目录（<产品根>\Runtime\app）可以随目标分区一起被覆盖，程序本体仍在别处，
 // 不需要强迫搬 0.4GB 缓存；空路径/无目标盘符 → false（按未知处理，走原逻辑）。
 bool PortableSourceOutsideTarget(const std::wstring& sourcePath,
                                  wchar_t targetLetter);
@@ -53,7 +61,7 @@ bool PortableSourceOutsideTarget(const std::wstring& sourcePath,
 // 引导资产根（其下必须有 bootfiles\）。装菜单 / 修引导 / 首启清理读随包救援资产
 // **统一走这里**，不再各自拿 exeDir 拼：
 //   安装版 / UI：AppDir()（exe 所在应用根，bootfiles 就在旁边）；
-//   单文件版：stub 已把包解到 AppDir()（%LOCALAPPDATA%\SeedRecoverEasy\app），优先用它；
+//   单文件版：stub 已把包解到 AppDir()（<产品根>\Runtime\app），优先用它；
 //             万一该目录没有 bootfiles（解包不完整），再退回单文件所在目录
 //             （ZJ_ORIGIN_DIR，支持外置 bootfiles）。
 // 两处都没有时仍返回 AppDir()，由调用方按**具体文件名**报错，不在查找层吞掉原因。

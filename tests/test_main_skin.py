@@ -66,7 +66,7 @@ class MainSkinGeometry(unittest.TestCase):
             'QuickTitle QuickIsoBox QuickPick QuickSecond QuickLine QuickNote QuickRead QuickRescan',
             'QuickTitle QuickIsoBox QuickPick QuickSecond QuickEditionBox QuickNote NextBtn QuickRescan',
             'QuickTitle QuickDiskBox QuickSecond QuickLine QuickNote BackBtn QuickRefresh NextBtn',
-            'Row1 Row2 Row3 Row4 Row5',
+            'Row1 Row2 Row3 Row4 Row5 BackBtn',
             'Row1 Row2 Row3 Row4 BackBtn SiteLink',
             'FileLabel ImagePath BrowseBtn NoteLabel NoteInput FormatBox FormatLabel BackBtn NextBtn',
             'FileLabel ImagePath BrowseBtn NoteLabel ImageIndexBox SearchBtn IsoBtn VerifyBtn NextBtn',

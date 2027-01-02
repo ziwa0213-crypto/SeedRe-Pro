@@ -34,6 +34,18 @@ bool supported(const IsoImageCandidate& e) {
     return (extension(e.displayName,L".wim") || extension(e.displayName,L".esd")) &&
         e.partCount==1 && e.parts.size()==1 && e.totalBytes && e.totalBytes==e.parts[0].size;
 }
+bool directInstallFile(const std::wstring& path) {
+    const auto slash=path.find_last_of(L"\\/");
+    const auto name=slash==std::wstring::npos?path:path.substr(slash+1);
+    if(_wcsicmp(name.c_str(),L"install.wim")!=0 &&
+       _wcsicmp(name.c_str(),L"install.esd")!=0) return false;
+    if(slash==std::wstring::npos) return false;
+    const auto parentEnd=slash;
+    const auto parentStart=path.find_last_of(L"\\/",parentEnd?parentEnd-1:0);
+    const auto parent=path.substr(parentStart==std::wstring::npos?0:parentStart+1,
+                                  parentEnd-(parentStart==std::wstring::npos?0:parentStart+1));
+    return _wcsicmp(parent.c_str(),L"sources")==0;
+}
 bool sameEntry(const IsoImageCandidate& a,const IsoImageCandidate& b) {
     return supported(a) && supported(b) && a.format==b.format && a.firstEntryPath==b.firstEntryPath &&
         a.totalBytes==b.totalBytes && a.parts[0].entryPath==b.parts[0].entryPath;
@@ -62,10 +74,11 @@ struct Temp final: Staging {
     std::wstring path;
     ExistingPathIdentity id;
     HANDLE iso=INVALID_HANDLE_VALUE,image=INVALID_HANDLE_VALUE;
+    bool remove=true;
     ~Temp() override {
         if(image!=INVALID_HANDLE_VALUE) CloseHandle(image);
         if(iso!=INVALID_HANDLE_VALUE) CloseHandle(iso);
-        if(path.empty() || !HasUsableImageIdentity(id)) return;
+        if(!remove || path.empty() || !HasUsableImageIdentity(id)) return;
         // Do not delete a replacement, a different removable drive or a reparse point.
         File h(CreateFileW(path.c_str(),DELETE|FILE_READ_ATTRIBUTES,FILE_SHARE_READ,nullptr,
                           OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
@@ -137,12 +150,19 @@ bool inspect(const std::wstring& path,std::vector<Iso>& images,std::wstring& why
 }
 std::vector<std::wstring> localRoots() {
     auto mask=GetLogicalDrives();
-    std::vector<std::wstring> roots;
+    std::vector<std::wstring> removable, fixed;
     for(wchar_t c=L'A';c<=L'Z';++c) if(mask&(1u<<(c-L'A'))) {
         const auto dir=std::wstring(1,c)+L":\\";
         const auto t=GetDriveTypeW(dir.c_str());
-        if(t==DRIVE_FIXED || t==DRIVE_REMOVABLE) roots.push_back(dir);
+        if(t==DRIVE_REMOVABLE) removable.push_back(dir);
+        else if(t==DRIVE_FIXED) fixed.push_back(dir);
     }
+    // A PE USB is the intended source. Search removable roots first so an old
+    // install.wim left on the internal Windows volume is never chosen ahead of it.
+    std::vector<std::wstring> roots;
+    roots.reserve(removable.size()+fixed.size());
+    roots.insert(roots.end(),removable.begin(),removable.end());
+    roots.insert(roots.end(),fixed.begin(),fixed.end());
     return roots;
 }
 std::vector<Iso> discover(const std::vector<std::wstring>& roots,const Notice& notice,bool& limited) {
@@ -163,7 +183,7 @@ std::vector<Iso> discover(const std::vector<std::wstring>& roots,const Notice& n
         auto [dir,depth]=dirs.front();
         dirs.pop_front();
         if(overBudget()) {limited=true;break;}
-        if((count++%96)==0 && notice && !notice(-1,Tr(L"正在查找 Windows ISO…"))) return {};
+        if((count++%96)==0 && notice && !notice(-1,Tr(L"正在查找 PE 盘内的安装镜像…"))) return {};
         WIN32_FIND_DATAW d{};
         Find search{FindFirstFileW((dir+L"*").c_str(),&d)};
         if(search.h==INVALID_HANDLE_VALUE) continue;
@@ -178,15 +198,31 @@ std::vector<Iso> discover(const std::vector<std::wstring>& roots,const Notice& n
                    (d.dwFileAttributes&(FILE_ATTRIBUTE_HIDDEN|FILE_ATTRIBUTE_SYSTEM))) continue;
                 if(dirs.size()>=18000) {limited=true;continue;}
                 if(dir.size()+wcslen(d.cFileName)+2<MAX_PATH) dirs.emplace_back(dir+d.cFileName+L"\\",depth+1);
-            } else if(extension(d.cFileName,L".iso")) {
+            } else if(directInstallFile(dir+d.cFileName)) {
                 if(overBudget()) {limited=true;break;}
                 ++checked;
-                std::wstring ignored;
-                inspect(dir+d.cFileName,hits,ignored);
+                const auto path=dir+d.cFileName;
+                ExistingPathIdentity id;
+                std::string detail;
+                if(ReadExistingPathIdentity(path,id,detail) && HasUsableImageIdentity(id)) {
+                    IsoImageCandidate entry;
+                    entry.displayName=d.cFileName;
+                    entry.firstEntryPath=L"sources\\"+std::wstring(d.cFileName);
+                    entry.totalBytes=id.fileBytes;
+                    entry.partCount=1;
+                    entry.parts.push_back({entry.firstEntryPath,id.fileBytes,1});
+                    hits.push_back({path,entry,id,id.lastWriteTime});
+                }
             }
         } while(FindNextFileW(search.h,&d));
     }
     std::stable_sort(hits.begin(),hits.end(),[](const Iso& a,const Iso& b){
+        const auto type=[](const std::wstring& path) {
+            return path.size()>=3 ? GetDriveTypeW(path.substr(0,3).c_str()) : 0u;
+        };
+        const bool ar=type(a.path)==DRIVE_REMOVABLE;
+        const bool br=type(b.path)==DRIVE_REMOVABLE;
+        if(ar!=br) return ar;
         return a.modified>b.modified;
     });
     return hits;
@@ -197,14 +233,39 @@ bool readInstallFile(const Iso& source,Prepared& media,const Notice& progress,st
     File iso(CreateFileW(source.path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,
                          FILE_FLAG_OPEN_REPARSE_POINT,nullptr));
     std::vector<Iso> current;
-    if(!iso.valid() || !fileMatches(iso.h,source.identity) || !inspect(source.path,current,why) ||
-       !std::any_of(current.begin(),current.end(),[&](const auto& x){
-            return SameImageIdentity(x.identity,source.identity) && sameEntry(x.entry,source.entry);
-       })) {
-        why=Tr(L"ISO 已变化或无法读取，请重新查找。");
+    bool currentOk=false;
+    if(directInstallFile(source.path)) {
+        currentOk=iso.valid() && fileMatches(iso.h,source.identity);
+    } else {
+        currentOk=iso.valid() && fileMatches(iso.h,source.identity) && inspect(source.path,current,why) &&
+            std::any_of(current.begin(),current.end(),[&](const auto& x){
+                return SameImageIdentity(x.identity,source.identity) && sameEntry(x.entry,source.entry);
+            });
+    }
+    if(!currentOk) {
+        why=Tr(L"PE 盘内的安装镜像已变化或无法读取，请重新查找。");
         return false;
     }
-    if(progress && !progress(0,Tr(L"正在提取安装文件…"))) return false;
+    if(progress && !progress(0,Tr(L"正在读取 PE 中的安装镜像…"))) return false;
+    if(directInstallFile(source.path)) {
+        auto temp=std::make_shared<Temp>();
+        temp->path=source.path;
+        temp->id=source.identity;
+        temp->remove=false;
+        temp->image=iso.release();
+        WimEngine engine;
+        std::vector<ImageDesc> editions;
+        if(!engine.ok() || engine.QuickPrecheck(temp->path,why)!=0 ||
+           engine.ListImages(temp->path,editions)!=0 || editions.empty()) {
+            if(why.empty()) why=Tr(L"读取 PE 中的 install.wim/install.esd 失败。");
+            return false;
+        }
+        media.file=temp->id;
+        media.owner=std::move(temp);
+        media.iso=source;
+        media.editions=std::move(editions);
+        return true;
+    }
     const auto parent=source.path.substr(0,source.path.find_last_of(L'\\')+1);
     ULARGE_INTEGER space{};
     if(!GetDiskFreeSpaceExW(parent.c_str(),&space,nullptr,nullptr) ||
@@ -269,7 +330,7 @@ bool readInstallFile(const Iso& source,Prepared& media,const Notice& progress,st
     std::vector<ImageDesc> editions;
     if(!engine.ok() || engine.QuickPrecheck(temp->path,why)!=0 ||
        engine.ListImages(temp->path,editions)!=0 || editions.empty()) {
-        if(why.empty()) why=Tr(L"读取安装文件失败，请换用完整的 Windows ISO。");
+        if(why.empty()) why=Tr(L"读取安装文件失败，请检查 PE 盘内的完整安装镜像。");
         return false;
     }
     media.file=temp->id;

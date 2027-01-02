@@ -23,6 +23,11 @@
 #include "app/selfdiag.h"
 #include "app/swapleft.h"
 #include "app/pending_task.h"
+#include "app/plugin_ops.h"
+#include "common/json_mini.h"
+#include "plugin/boot_broker.h"
+#include "plugin/package_manager.h"
+#include "plugin/package_signature.h"
 #include "boot/bcd.h"
 #include "boot/grub.h"
 #include "boot/uefi.h"
@@ -127,6 +132,58 @@ std::wstring PickIsoFolder(HWND owner, const std::wstring& initial) {
     return out;
 }
 
+std::wstring PickPluginPackageFolder(HWND owner) {
+    IFileOpenDialog* dlg = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                                  CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dlg));
+    if (FAILED(hr) || !dlg) return std::wstring();
+    DWORD opts = 0;
+    dlg->GetOptions(&opts);
+    dlg->SetOptions(opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM |
+                    FOS_PATHMUSTEXIST);
+    dlg->SetTitle(Tr(L"选择功能包文件夹"));
+    std::wstring out;
+    if (SUCCEEDED(dlg->Show(owner))) {
+        IShellItem* item = nullptr;
+        if (SUCCEEDED(dlg->GetResult(&item)) && item) {
+            LPWSTR psz = nullptr;
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &psz)) && psz) {
+                out = psz;
+                CoTaskMemFree(psz);
+            }
+            item->Release();
+        }
+    }
+    dlg->Release();
+    return out;
+}
+
+enum class PluginGuiOp {
+    Inspect = 0,
+    InstallOrUpgrade = 1,
+    Toggle = 2,
+    Uninstall = 3,
+    Recover = 4,
+    ChooseToggle = 5,
+    ChooseUninstall = 6,
+    ChooseQuery = 7,
+    Query = 8,
+};
+
+struct PluginGuiResult {
+    bool ok = false;
+    std::string code;
+    std::string message;
+    std::vector<seedrecover::plugin::PluginRecord> records;
+    bool trustConfigured = false;
+};
+
+std::wstring PluginErrorText(const PluginGuiResult& result) {
+    if (result.message.empty()) return U2W(result.code);
+    if (result.code.empty()) return U2W(result.message);
+    return U2W(result.code + ": " + result.message);
+}
+
 std::wstring IsoCandidateMenuText(const IsoImageCandidate& c) {
     std::wstring text = c.displayName + L"  " + IsoSizeText(c.totalBytes);
     if (c.partCount > 1) {
@@ -191,8 +248,7 @@ void CMainForm::PackSelfFlow() {
         SetStatus(Tr(L"当前已是单文件版，无需再打包"));
         return;
     }
-    wchar_t defName[96] = {};
-    swprintf(defName, 96, L"%ls.exe", Tr(L"芥子还原-懒人版"));
+    constexpr wchar_t defName[] = L"SeedRe-Easy.exe";
     std::wstring out;
     {
         IFileSaveDialog* pDlg = nullptr;
@@ -362,30 +418,10 @@ void CMainForm::ExtractSelfFlow() {
 }
 
 void CMainForm::QuickPick() {
+    // Kept as a compatibility entry point for old command wiring. The lazy
+    // flow always discovers sources\install.wim or sources\install.esd from PE.
     if (m_busy || m_flow.task!=wizard::Task::Quick || m_flow.page!=wizard::Page::File) return;
-    bool failed=false;
-    auto iso=PickIsoFile(m_hWnd,&failed);
-    if (failed) {
-        // Minimal PE images may lack the COM shell dialog.
-        wchar_t file[MAX_PATH]{};
-        OPENFILENAMEW ofn{};
-        ofn.lStructSize=sizeof(ofn);
-        ofn.hwndOwner=m_hWnd;
-        ofn.lpstrFilter=L"Windows ISO (*.iso)\0*.iso\0\0";
-        ofn.lpstrFile=file;
-        ofn.nMaxFile=MAX_PATH;
-        ofn.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR|OFN_DONTADDTORECENT;
-        // Keep the fallback optional so minimal WinPE can still start the GUI.
-        HMODULE lib=::LoadLibraryW(SysToolPath(L"comdlg32.dll").c_str());
-        auto raw=lib?::GetProcAddress(lib,"GetOpenFileNameW"):nullptr;
-        decltype(&::GetOpenFileNameW) open=nullptr;
-        static_assert(sizeof(raw)==sizeof(open));
-        std::memcpy(&open,&raw,sizeof(open));
-        if (!open) SetStatus(Tr(L"文件对话框创建失败"));
-        else if (open(&ofn)) iso=file;
-        if (lib) ::FreeLibrary(lib);
-    }
-    if (!iso.empty()) QuickScan(iso);
+    QuickScan();
 }
 
 void CMainForm::ExtractIsoFlow(const std::wstring& path) {
@@ -760,29 +796,9 @@ LRESULT CMainForm::OnIsoExtractDone(WPARAM wParam, LPARAM lParam) {
 
 void CMainForm::ExportDriversFlow() {
     if (m_busy) return;
-    // 2026-11-18 用户定稿：单文件版不直接导出驱动 —— 驱动要长期留在程序目录的
-    // Drivers 文件夹里，而单文件版是临时解包到 %LOCALAPPDATA% 的，不能当永久家。
-    // 先提示解压成文件夹版再导出；导出后可以再打包成单文件。
-    if (seedrecover::IsPortableRuntime()) {
-        if (CConfirmDlg::Ask2(
-                m_hWnd, Tr(L"导出驱动"),
-                Tr(L"驱动需要保存在程序目录的 Drivers 文件夹。\n"
-                   L"请先用「工具箱 → 程序与诊断 → 把本程序解压到文件夹」。\n"
-                   L"再运行解压后的 SeedRecoverUI.exe 导出。\n"
-                   L"导出完成后，可以再「把本程序打包成单文件」。\n"
-                   L"现在要解压到文件夹吗？"),
-                Tr(L"取消"), Tr(L"解压到文件夹…"),
-                /*defaultIsRight=*/false) == 1) {
-            ExtractSelfFlow();
-        } else {
-            SetStatus(Tr(L"已取消导出驱动"));
-        }
-        return;
-    }
-
-    // PIT-206（用户 2026-11-01）：**导出之前先让用户选文件夹** ——
-    // 程序自身是解压到 %LOCALAPPDATA% 的（临时性质），不能"悄悄"导在那里。
+    // 产品根目录统一承载 Drivers；单文件运行副本仍只放在 Runtime\app。
     const std::wstring root = seedrecover::DriversRoot();  // 默认建议位置
+    seedrecover::MakeDirTree(root);
     std::wstring picked;
     {
         IFileOpenDialog* pDlg = nullptr;
@@ -965,4 +981,411 @@ void CMainForm::VerifyImageAsync() {
     LogInfo("GUI verify rc=" + std::to_string(rc) +
             (m_verifyMsg.empty() ? "" : (" / " + m_verifyMsg)));
     ::PostMessageW(m_hWnd, WM_VERIFY_DONE, (WPARAM)rc, 0);
+}
+
+void CMainForm::ManagePluginsFlow() {
+    if (m_busy) return;
+    HMENU menu = ::CreatePopupMenu();
+    if (!menu) return;
+    ::AppendMenuW(menu, MF_STRING, 1, Tr(L"安装或升级功能包…"));
+    ::AppendMenuW(menu, MF_STRING, 2, Tr(L"启用或停用功能包…"));
+    ::AppendMenuW(menu, MF_STRING, 3, Tr(L"卸载功能包…"));
+    ::AppendMenuW(menu, MF_STRING, 4, Tr(L"验证已安装功能包…"));
+    ::AppendMenuW(menu, MF_STRING, 5, Tr(L"恢复未完成的功能包升级"));
+    ::AppendMenuW(menu, MF_STRING, 6, Tr(L"查看功能包状态…"));
+    POINT pt{};
+    ::GetCursorPos(&pt);
+    m_pickGuard = true;
+    const int picked = ::TrackPopupMenu(
+        menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0, m_hWnd, nullptr);
+    ::DestroyMenu(menu);
+    m_pickGuard = false;
+    if (picked <= 0) return;
+    if (picked == 4) {
+        RunPluginOperation((int)PluginGuiOp::Inspect, std::string());
+    } else if (picked == 5) {
+        RunPluginOperation((int)PluginGuiOp::Recover, std::string());
+    } else if (picked == 6) {
+        RunPluginOperation((int)PluginGuiOp::ChooseQuery, std::string());
+    } else if (picked == 1) {
+        const std::wstring folder = PickPluginPackageFolder(m_hWnd);
+        if (folder.empty()) {
+            SetStatus(Tr(L"已取消选择功能包"));
+            return;
+        }
+        RunPluginOperation((int)PluginGuiOp::InstallOrUpgrade, W2U(folder));
+    } else if (picked == 2) {
+        RunPluginOperation((int)PluginGuiOp::ChooseToggle, std::string());
+    } else if (picked == 3) {
+        RunPluginOperation((int)PluginGuiOp::ChooseUninstall, std::string());
+    }
+}
+
+void CMainForm::RunPluginOperation(int operation, const std::string& argument,
+                                   const std::string& command) {
+    if (m_busy) return;
+    seedrecover::PluginHostPaths paths;
+    std::string error;
+    if (!seedrecover::DefaultPluginHostPaths(paths, error)) {
+        MessageBoxW(m_hWnd, (Tr(L"无法确定功能包目录：") + U2W(error)).c_str(),
+                    Tr(L"功能包管理"), MB_OK | MB_ICONERROR);
+        return;
+    }
+    std::vector<std::string> pins;
+    bool exists = false;
+    if (!seedrecover::LoadPluginTrustPins(paths.trustFile, pins, exists, error)) {
+        MessageBoxW(m_hWnd,
+                    (Tr(L"功能包签名信任配置无效：") + U2W(error)).c_str(),
+                    Tr(L"功能包管理"), MB_OK | MB_ICONERROR);
+        return;
+    }
+    const bool mutating =
+        operation == (int)PluginGuiOp::InstallOrUpgrade ||
+        operation == (int)PluginGuiOp::Toggle ||
+        operation == (int)PluginGuiOp::Uninstall ||
+        operation == (int)PluginGuiOp::Recover;
+    if (mutating && pins.empty()) {
+        MessageBoxW(m_hWnd,
+                    (Tr(L"尚未配置受信功能包签名指纹，拒绝安装或修改功能包。\n配置位置：") +
+                     paths.trustFile).c_str(),
+                    Tr(L"功能包管理"), MB_OK | MB_ICONWARNING);
+        return;
+    }
+    auto result = std::make_shared<PluginGuiResult>();
+    result->trustConfigured = !pins.empty();
+    const std::wstring status = operation == (int)PluginGuiOp::Inspect
+        ? Tr(L"正在验证已安装功能包...")
+        : (operation == (int)PluginGuiOp::ChooseQuery ||
+           operation == (int)PluginGuiOp::Query)
+            ? Tr(L"正在读取功能包状态...")
+            : operation == (int)PluginGuiOp::InstallOrUpgrade
+                ? Tr(L"正在安装或升级功能包...")
+                : operation == (int)PluginGuiOp::Recover
+                    ? Tr(L"正在恢复功能包升级现场...")
+                    : Tr(L"正在读取已安装功能包...");
+    RunTask(
+        status, true,
+        [operation, argument, command, paths, pins, result](const TaskProgressFn&) -> int {
+            using namespace seedrecover::plugin;
+            PackageError pe;
+            PackageManager manager(paths.pluginsRoot, "1.0.0",
+                                   MakePluginPackageSignatureVerifier(pins));
+            if (operation == (int)PluginGuiOp::Inspect ||
+                operation == (int)PluginGuiOp::ChooseToggle ||
+                operation == (int)PluginGuiOp::ChooseUninstall ||
+                operation == (int)PluginGuiOp::ChooseQuery) {
+                std::string listError;
+                if (!manager.ListInstalled(result->records, listError)) {
+                    result->code = "list-failed";
+                    result->message = listError;
+                    return 1;
+                }
+                if ((operation == (int)PluginGuiOp::Inspect ||
+                     operation == (int)PluginGuiOp::ChooseQuery) && !pins.empty()) {
+                    for (auto& record : result->records) {
+                        if (record.disabled) continue;
+                        PluginRecord verified;
+                        PackageError verifyError;
+                        if (manager.VerifyInstalled(record.manifest.id, verified,
+                                                    verifyError)) {
+                            record.signatureVerified = true;
+                            record.launchable = true;
+                        } else {
+                            record.reasons.push_back(verifyError.code + ": " +
+                                                     verifyError.message);
+                        }
+                    }
+                }
+                result->ok = true;
+                return 0;
+            }
+            if (operation == (int)PluginGuiOp::Query) {
+                if (pins.empty()) {
+                    result->code = "trust-not-configured";
+                    result->message = "plugin signer trust is not configured";
+                    return 1;
+                }
+                PluginRecord verified;
+                if (!manager.VerifyInstalled(argument, verified, pe)) {
+                    result->code = pe.code;
+                    result->message = pe.message;
+                    return 1;
+                }
+                seedrecover::json_mini::Json params;
+                params.type = seedrecover::json_mini::Json::Object;
+                seedrecover::json_mini::Json resultJson;
+                std::string queryCode, queryError;
+                if (!InvokePluginReadOnlyCommand(verified, command, params, 10000,
+                                                 resultJson, queryCode, queryError)) {
+                    result->code = queryCode.empty() ? "query-failed" : queryCode;
+                    result->message = queryError.empty()
+                        ? "plugin read command failed" : queryError;
+                    return 1;
+                }
+                result->message = seedrecover::json_mini::Serialize(resultJson);
+                result->ok = true;
+                return 0;
+            }
+            BootBroker broker({}, paths.brokerStateFile);
+            BootBrokerError be;
+            if (!broker.Healthy(&be)) {
+                result->code = be.code;
+                result->message = be.message;
+                return 1;
+            }
+            if (!manager.RecoverPendingUpgrades(pe, &broker)) {
+                result->code = pe.code;
+                result->message = pe.message;
+                return 1;
+            }
+            if (operation == (int)PluginGuiOp::InstallOrUpgrade) {
+                const std::wstring source = U2W(argument);
+                PluginRecord sourceRecord;
+                std::string inspectError;
+                if (!InspectPluginPackage(source, "1.0.0", sourceRecord,
+                                          inspectError) ||
+                    !sourceRecord.manifestValid) {
+                    result->code = "package-invalid";
+                    result->message = inspectError.empty()
+                        ? "package manifest is invalid" : inspectError;
+                    return 1;
+                }
+                std::vector<PluginRecord> installed;
+                std::string listError;
+                if (!manager.ListInstalled(installed, listError)) {
+                    result->code = "list-failed";
+                    result->message = listError;
+                    return 1;
+                }
+                bool sameId = false;
+                for (const auto& row : installed)
+                    if (row.manifest.id == sourceRecord.manifest.id) sameId = true;
+                PackageInstallResult installedResult;
+                const bool ok = sameId
+                    ? manager.Upgrade(source, installedResult, pe, &broker)
+                    : manager.Install(source, installedResult, pe, &broker);
+                if (!ok) {
+                    result->code = pe.code;
+                    result->message = pe.message;
+                    return 1;
+                }
+                result->message = std::string("plugin ") + installedResult.status +
+                                  ": " + installedResult.pluginId + " " +
+                                  installedResult.version;
+            } else if (operation == (int)PluginGuiOp::Toggle) {
+                std::vector<PluginRecord> installed;
+                std::string listError;
+                if (!manager.ListInstalled(installed, listError)) {
+                    result->code = "list-failed";
+                    result->message = listError;
+                    return 1;
+                }
+                bool found = false, disabled = false;
+                for (const auto& row : installed) {
+                    if (row.manifest.id == argument) {
+                        found = true;
+                        disabled = row.disabled;
+                        break;
+                    }
+                }
+                if (!found) {
+                    result->code = "not-installed";
+                    result->message = "plugin is not installed";
+                    return 1;
+                }
+                PackageEnableResult stateResult;
+                if (!manager.SetEnabled(argument, disabled, &broker, stateResult, pe)) {
+                    result->code = pe.code;
+                    result->message = pe.message;
+                    return 1;
+                }
+                result->message = std::string("plugin ") + argument + " -> " +
+                                  (stateResult.enabled ? "enabled" : "disabled");
+            } else if (operation == (int)PluginGuiOp::Uninstall) {
+                PackageUninstallResult uninstallResult;
+                if (!manager.Uninstall(argument, &broker, uninstallResult, pe)) {
+                    result->code = pe.code;
+                    result->message = pe.message;
+                    return 1;
+                }
+                result->message = "plugin uninstalled: " + uninstallResult.pluginId +
+                                  " (data preserved)";
+            } else if (operation == (int)PluginGuiOp::Recover) {
+                result->message = "pending plugin upgrade recovery completed";
+            } else {
+                result->code = "invalid-operation";
+                result->message = "unsupported plugin operation";
+                return 1;
+            }
+            result->ok = true;
+            return 0;
+        },
+        [this, operation, result](int rc) {
+            if (rc != 0 || !result->ok) {
+                SetStatus(Tr(L"功能包操作失败"));
+                MessageBoxW(m_hWnd,
+                    (Tr(L"功能包操作失败：") + PluginErrorText(*result)).c_str(),
+                    Tr(L"功能包管理"), MB_OK | MB_ICONERROR);
+                return;
+            }
+            if (operation == (int)PluginGuiOp::Inspect) {
+                std::wstring msg = Tr(L"已安装功能包：");
+                msg += L"\n";
+                if (!result->trustConfigured) {
+                    msg += Tr(L"未配置签名信任指纹，功能包不能启动。");
+                    msg += L"\n";
+                }
+                if (result->records.empty())
+                    msg += Tr(L"（无）");
+                for (const auto& record : result->records) {
+                    msg += U2W(record.manifest.id) + L" " +
+                           U2W(record.manifest.version) + L"  " +
+                           (record.disabled ? Tr(L"已停用") : Tr(L"已启用")) +
+                           L"  " + (record.launchable ? Tr(L"已验证") :
+                                     Tr(L"不可启动")) + L"\n";
+                }
+                MessageBoxW(m_hWnd, msg.c_str(), Tr(L"已安装功能包"),
+                            MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            if (operation == (int)PluginGuiOp::ChooseQuery) {
+                if (!result->trustConfigured) {
+                    MessageBoxW(m_hWnd,
+                        Tr(L"尚未配置受信功能包签名指纹，不能读取功能包状态。"),
+                        Tr(L"功能包状态"), MB_OK | MB_ICONWARNING);
+                    return;
+                }
+                std::vector<size_t> candidates;
+                HMENU plugins = ::CreatePopupMenu();
+                if (!plugins) return;
+                for (size_t i = 0; i < result->records.size(); ++i) {
+                    const auto& r = result->records[i];
+                    if (!r.launchable || r.disabled) continue;
+                    if (std::find(r.manifest.capabilities.begin(),
+                                  r.manifest.capabilities.end(), "ui.commands") ==
+                        r.manifest.capabilities.end()) continue;
+                    bool hasRead = false;
+                    for (const auto& c : r.manifest.commands) {
+                        if (c.mode == "read" && !c.requiresElevation &&
+                            !c.requiresReboot &&
+                            (c.risk == "none" || c.risk == "low")) {
+                            hasRead = true;
+                            break;
+                        }
+                    }
+                    if (!hasRead) continue;
+                    const std::wstring label = U2W(r.manifest.id) + L"  " +
+                                               U2W(r.manifest.version);
+                    ::AppendMenuW(plugins, MF_STRING,
+                                  static_cast<UINT>(candidates.size() + 1),
+                                  label.c_str());
+                    candidates.push_back(i);
+                }
+                if (candidates.empty()) {
+                    ::DestroyMenu(plugins);
+                    MessageBoxW(m_hWnd,
+                                Tr(L"没有可查看的已验证只读功能命令。"),
+                                Tr(L"功能包状态"),
+                                MB_OK | MB_ICONINFORMATION);
+                    return;
+                }
+                POINT pt{};
+                ::GetCursorPos(&pt);
+                m_pickGuard = true;
+                const int picked = ::TrackPopupMenu(
+                    plugins, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0,
+                    m_hWnd, nullptr);
+                ::DestroyMenu(plugins);
+                m_pickGuard = false;
+                if (picked <= 0 || static_cast<size_t>(picked) > candidates.size())
+                    return;
+                const auto& selected = result->records[candidates[picked - 1]];
+                HMENU commands = ::CreatePopupMenu();
+                if (!commands) return;
+                std::vector<std::string> ids;
+                for (const auto& c : selected.manifest.commands) {
+                    if (c.mode != "read" || c.requiresElevation ||
+                        c.requiresReboot ||
+                        (c.risk != "none" && c.risk != "low")) continue;
+                    const std::string title = IsSourceLang()
+                        ? (c.titleZh.empty() ? c.titleEn : c.titleZh)
+                        : (c.titleEn.empty() ? c.titleZh : c.titleEn);
+                    const std::wstring label = U2W(title.empty() ? c.id : title);
+                    ::AppendMenuW(commands, MF_STRING,
+                                  static_cast<UINT>(ids.size() + 1),
+                                  label.c_str());
+                    ids.push_back(c.id);
+                }
+                ::GetCursorPos(&pt);
+                m_pickGuard = true;
+                const int commandPicked = ::TrackPopupMenu(
+                    commands, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0,
+                    m_hWnd, nullptr);
+                ::DestroyMenu(commands);
+                m_pickGuard = false;
+                if (commandPicked <= 0 ||
+                    static_cast<size_t>(commandPicked) > ids.size())
+                    return;
+                RunPluginOperation((int)PluginGuiOp::Query,
+                                    selected.manifest.id,
+                                    ids[commandPicked - 1]);
+                return;
+            }
+            if (operation == (int)PluginGuiOp::ChooseToggle ||
+                operation == (int)PluginGuiOp::ChooseUninstall) {
+                if (result->records.empty()) {
+                    MessageBoxW(m_hWnd, Tr(L"当前没有已安装的功能包。"),
+                                Tr(L"功能包管理"), MB_OK | MB_ICONINFORMATION);
+                    return;
+                }
+                HMENU menu = ::CreatePopupMenu();
+                if (!menu) return;
+                for (size_t i = 0; i < result->records.size(); ++i) {
+                    const auto& r = result->records[i];
+                    const std::wstring label = U2W(r.manifest.id) + L"  " +
+                        U2W(r.manifest.version) + L"  " +
+                        (r.disabled ? Tr(L"已停用") : Tr(L"已启用"));
+                    ::AppendMenuW(menu, MF_STRING,
+                                  static_cast<UINT>(i + 1), label.c_str());
+                }
+                POINT pt{};
+                ::GetCursorPos(&pt);
+                m_pickGuard = true;
+                const int picked = ::TrackPopupMenu(
+                    menu, TPM_RETURNCMD | TPM_LEFTALIGN, pt.x, pt.y, 0,
+                    m_hWnd, nullptr);
+                ::DestroyMenu(menu);
+                m_pickGuard = false;
+                if (picked <= 0 ||
+                    static_cast<size_t>(picked) > result->records.size())
+                    return;
+                const std::string id = result->records[picked - 1].manifest.id;
+                if (operation == (int)PluginGuiOp::ChooseUninstall) {
+                    const std::wstring message =
+                        Tr(L"将卸载功能包（插件数据会保留）：\n") +
+                        U2W(id) + Tr(L"\n\n确定继续吗？");
+                    if (CConfirmDlg::Ask2(m_hWnd, Tr(L"卸载功能包"), message,
+                                          Tr(L"取消"), Tr(L"卸载"),
+                                          false) != 1)
+                        return;
+                    RunPluginOperation((int)PluginGuiOp::Uninstall, id);
+                } else {
+                    RunPluginOperation((int)PluginGuiOp::Toggle, id);
+                }
+                return;
+            }
+            if (operation == (int)PluginGuiOp::Query) {
+                SetStatus(Tr(L"功能包状态读取完成"));
+                std::wstring message = Tr(L"功能包查询结果：");
+                message += L"\n";
+                message += U2W(result->message);
+                MessageBoxW(m_hWnd,
+                    message.c_str(),
+                    Tr(L"功能包状态"), MB_OK | MB_ICONINFORMATION);
+                return;
+            }
+            SetStatus(Tr(L"功能包操作完成"));
+            MessageBoxW(m_hWnd, U2W(result->message).c_str(), Tr(L"功能包管理"),
+                        MB_OK | MB_ICONINFORMATION);
+        });
 }

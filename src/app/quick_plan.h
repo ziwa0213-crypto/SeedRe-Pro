@@ -43,7 +43,7 @@ inline bool eligible(const DiskInfo& d,const Environment& e) {
     int n=0;
     for(const auto& other:e.disks) if(serialKey(other.serial)==key) ++n;
     if(n!=1) return false;
-    for(const auto& p:d.parts) if(p.isSystem || p.diskIndex!=d.index) return false;
+    for(const auto& p:d.parts) if(p.diskIndex!=d.index) return false;
     return true;
 }
 inline bool sameLayout(const DiskInfo& frozen,const DiskInfo& now) {
@@ -73,6 +73,59 @@ inline bool matches(const DiskInfo& frozen,const Environment& now,bool originalL
         if(!eligible(d,now) || !sameDevice(frozen,d) || (originalLayout && !sameLayout(frozen,d)))
             return false;
         ++found;
+    }
+    return found==1;
+}
+inline bool eligibleTarget(const DiskInfo& d,const PartitionInfo& p,const Environment& e,
+                           bool uefi,uint64_t requiredBytes) {
+    if(!eligible(d,e) || p.diskIndex!=d.index || p.partNumber==0 ||
+       p.letter.size()!=1 || p.volumeName.empty() || p.offsetBytes==0 ||
+       p.sizeBytes<requiredBytes || p.offsetBytes>d.sizeBytes ||
+       p.sizeBytes>d.sizeBytes-p.offsetBytes || p.isEsp || p.isMsr ||
+       p.isRecovery || _wcsicmp(p.fs.c_str(),L"NTFS")!=0 ||
+       d.style!=(uefi?PartitionStyle::GPT:PartitionStyle::MBR)) return false;
+    if((d.style==PartitionStyle::GPT &&
+        (p.guid.empty() || _wcsicmp(p.guid.c_str(),L"00000000-0000-0000-0000-000000000000")==0)) ||
+       (d.style==PartitionStyle::MBR && p.mbrSignature==0)) return false;
+    unsigned samePart=0,sameVolume=0,sameLetter=0;
+    for(const auto& disk:e.disks) {
+        for(const auto& other:disk.parts) {
+            if(disk.index==d.index && other.partNumber==p.partNumber) ++samePart;
+            if(_wcsicmp(other.volumeName.c_str(),p.volumeName.c_str())==0) ++sameVolume;
+            if(other.letter.size()==1 && towupper(other.letter[0])==towupper(p.letter[0])) ++sameLetter;
+        }
+    }
+    return samePart==1 && sameVolume==1 && sameLetter==1;
+}
+inline bool matchesTarget(const DiskInfo& frozenDisk,const PartitionInfo& frozenPart,
+                          const Environment& now,bool uefi,uint64_t requiredBytes) {
+    if(!eligibleTarget(frozenDisk,frozenPart,now,uefi,requiredBytes)) return false;
+    unsigned found=0;
+    for(const auto& disk:now.disks) {
+        if(disk.index!=frozenDisk.index) continue;
+        if(!sameDevice(frozenDisk,disk) || !sameLayout(frozenDisk,disk)) return false;
+        for(const auto& part:disk.parts) {
+            if(part.partNumber!=frozenPart.partNumber) continue;
+            if(part.volumeName!=frozenPart.volumeName || part.letter!=frozenPart.letter ||
+               part.offsetBytes!=frozenPart.offsetBytes || part.sizeBytes!=frozenPart.sizeBytes ||
+               part.guid!=frozenPart.guid || part.mbrSignature!=frozenPart.mbrSignature) return false;
+            ++found;
+        }
+    }
+    return found==1;
+}
+inline bool sameTargetLocation(const DiskInfo& frozenDisk,const PartitionInfo& frozenPart,
+                               const std::vector<DiskInfo>& disks) {
+    unsigned found=0;
+    for(const auto& disk:disks) {
+        if(disk.index!=frozenDisk.index || !sameDevice(frozenDisk,disk)) continue;
+        for(const auto& part:disk.parts) {
+            if(part.partNumber!=frozenPart.partNumber) continue;
+            if(part.offsetBytes!=frozenPart.offsetBytes || part.sizeBytes!=frozenPart.sizeBytes ||
+               part.guid!=frozenPart.guid || part.mbrSignature!=frozenPart.mbrSignature ||
+               part.letter!=frozenPart.letter) return false;
+            ++found;
+        }
     }
     return found==1;
 }

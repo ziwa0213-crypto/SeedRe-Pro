@@ -49,6 +49,8 @@ PRODUCT = [
     "bootfiles/setup-swap.sh",
     "bootfiles/zjlog.sh",
     "bootfiles/zjtarget.sh",
+    "bootfiles/zjbootdispatch.sh",
+    "bootfiles/zj-plugin-complete.sh",
     "bootfiles/alpine/init",
 ]
 # 语法检查额外覆盖（工具脚本，不计棘轮）
@@ -87,6 +89,8 @@ INITRAMFS_MEMBERS = {
     "setup-swap.sh": "bootfiles/setup-swap.sh",
     "zjlog.sh": "bootfiles/zjlog.sh",
     "zjtarget.sh": "bootfiles/zjtarget.sh",
+    "zjbootdispatch.sh": "bootfiles/zjbootdispatch.sh",
+    "zj-plugin-complete.sh": "bootfiles/zj-plugin-complete.sh",
     # 二进制成员按原始字节比较（不做换行归一）
     "ntfs-boot-code.bin": "bootfiles/ntfs-boot-code.bin",
     "ntfs-boot-cont.bin": "bootfiles/ntfs-boot-cont.bin",

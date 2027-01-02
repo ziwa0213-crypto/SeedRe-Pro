@@ -18,9 +18,16 @@ ok()   { echo "  ok: $*"; }
 
 eval "$(sed -n '/^zj_boot_stash(){/,/^}/p' "$LITE")"
 type zj_boot_stash >/dev/null 2>&1 || fail "cannot extract zj_boot_stash()"
+eval "$(sed -n '/^zj_boot_redeploy(){/,/^}/p' "$LITE")"
+type zj_boot_redeploy >/dev/null 2>&1 || fail "cannot extract zj_boot_redeploy()"
 
-mkdir -p "$WORK/target/SeedRecover"
-: > "$WORK/target/SeedRecover/fake"
+mkdir -p "$WORK/target/Program Files/SeedRecoverEasy/System/Rescue"
+: > "$WORK/target/Program Files/SeedRecoverEasy/System/Rescue/vmlinuz-zjrestore"
+: > "$WORK/target/Program Files/SeedRecoverEasy/System/Rescue/initramfs-zjrestore.cpio.gz"
+
+mkdir -p "$WORK/legacy/SeedRecover/boot" "$WORK/legacy/SeedRecover/scripts"
+: > "$WORK/legacy/SeedRecover/boot/vmlinuz-zjrestore"
+: > "$WORK/legacy/SeedRecover/scripts/zjrestore-lite.sh"
 
 # 子 shell 里跑一遍：$1=need(KB) $2=avail(KB)；打印 MENU_REDEPLOY 与日志
 run_case(){
@@ -29,6 +36,7 @@ run_case(){
         BOOT_STASH="$WORK/stash"
         MENU_REDEPLOY=skip
         say(){ echo "LOG: $*"; }
+        say2(){ echo "LOG2: $*"; }
         du(){ echo "$_need_kb"; }
         # 两处 awk：`du | awk '{print $1}'`（透传）与读 /proc/meminfo 的 MemAvailable。
         awk(){
@@ -62,9 +70,38 @@ out=$(run_case 44332 109868 "$WORK/target")
 echo "$out" | grep -q 'RESULT: stashed' || fail "case3: exact boundary rejected: $out"
 ok "boundary need+64MB accepted"
 
-# ④ 目标根没有 SeedRecover → 不动载荷，也不报内存问题
+# ④ 旧布局仍可升级/恢复，不能因目录迁移丢掉原有 BIOS 自愈能力。
+out=$(run_case 44332 3699416 "$WORK/legacy")
+echo "$out" | grep -q 'RESULT: stashed' || fail "case4: legacy rescue not stashed: $out"
+ok "legacy rescue payload remains supported"
+
+# ⑤ 目标根没有启动载荷 → 不动载荷，也不报内存问题
 out=$(run_case 44332 3699416 "$WORK/nonexistent")
-echo "$out" | grep -q 'RESULT: no-payload' || fail "case4: expected no-payload: $out"
+echo "$out" | grep -q 'RESULT: no-payload' || fail "case5: expected no-payload: $out"
 ok "no payload path unchanged"
 
-echo "test_boot_stash: PASS (4 cases)"
+# ⑥ 新布局从内存写回时，连同根目录 GRUB4DOS 文件恢复到 Program Files。
+mkdir -p "$WORK/stash/Program Files/SeedRecoverEasy/System/Rescue" "$WORK/newroot"
+: > "$WORK/stash/Program Files/SeedRecoverEasy/System/Rescue/vmlinuz-zjrestore"
+: > "$WORK/stash/Program Files/SeedRecoverEasy/System/Rescue/initramfs-zjrestore.cpio.gz"
+: > "$WORK/stash/grldr"
+: > "$WORK/stash/grldr.mbr"
+: > "$WORK/stash/menu.lst"
+(
+    BOOT_STASH="$WORK/stash"
+    BOOT_STASH_LAYOUT=new
+    MENU_REDEPLOY=skip
+    say(){ :; }
+    say2(){ :; }
+    zj_boot_redeploy "$WORK/newroot"
+    [ "$MENU_REDEPLOY" = payload-ok ] || exit 1
+) || fail "case6: redeploy failed"
+[ -f "$WORK/newroot/Program Files/SeedRecoverEasy/System/Rescue/vmlinuz-zjrestore" ] || \
+    fail "case6: kernel not redeployed"
+[ -f "$WORK/newroot/grldr.mbr" ] || fail "case6: grldr.mbr not redeployed"
+grep -Fq 'bcd=pending' \
+    "$WORK/newroot/Program Files/SeedRecoverEasy/menu-redeploy.txt" || \
+    fail "case6: redeploy marker missing"
+ok "canonical rescue payload and GRUB files are redeployed together"
+
+echo "test_boot_stash: PASS (6 cases)"

@@ -5,6 +5,6 @@
 
 void CMainForm::ShowLocalEditionInfo() {
     ::MessageBoxW(m_hWnd,
-        seedrecover::Tr(L"懒人版仅由源码在本地构建。需要更新时，请用新的源码重新编译。\n\n一键装机只在 Windows PE 中执行，会删除所选硬盘的全部分区。"),
+        seedrecover::Tr(L"懒人版仅由源码在本地构建。需要更新时，请用新的源码重新编译。\n\n一键装机只在 Windows PE 中执行，只格式化选定的 NTFS 分区，保留其他分区。"),
         seedrecover::Tr(L"芥子还原 · 懒人版"),MB_OK | MB_ICONINFORMATION);
 }

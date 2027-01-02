@@ -98,8 +98,8 @@ try {
         if ($LASTEXITCODE -ne 0) { throw "Build failed during $step (make exit $LASTEXITCODE)." }
     }
     if ($Target -eq 'demo') {
-        if ($Arch -eq 'x64') { Write-Host 'Demo: build\SeedRe-Demo.exe' }
-        else { Write-Host 'Demo: build-x86\SeedRe-Demo.exe' }
+        if ($Arch -eq 'x64') { Write-Host 'Demo: build\SeedRe-Easy-Preview-x64.exe' }
+        else { Write-Host 'Demo: build-x86\SeedRe-Easy-Preview-x86.exe' }
     } elseif ($Target -eq 'portable') {
         Write-Host "Local EXEs and source ZIP: $out"
     }

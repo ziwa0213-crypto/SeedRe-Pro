@@ -55,8 +55,10 @@ CDuiString CConfirmDlg::GetSkinFile() {
     // 词典把皮肤 XML 的 UI 文案翻好再交给 builder（它认 "<" 开头的整段 XML，
     // 见 UIDlgBuilder.cpp）；读不到/无译文时回退原文件名，行为与改动前一致。
     std::wstring xml = seedrecover::LoadSkinXml(L"confirm.xml");
-    if (!xml.empty()) return CDuiString(xml.c_str());
-    return _T("confirm.xml");
+#ifndef SEEDRE_PREVIEW
+    if (xml.empty()) return _T("confirm.xml");
+#endif
+    return CDuiString(xml.c_str());
 }
 LPCTSTR   CConfirmDlg::GetWindowClassName() const { return _T("SeedRecoverUI.Confirm"); }
 
@@ -121,7 +123,7 @@ void CConfirmDlg::InitWindow() {
         }
         if (m_opt.showFormatBlock) {
             std::wstring t = m_opt.formatBlockLabel.empty()
-                                 ? Tr(L"选择重启后清空恢复时，先格式化目标分区")
+                                 ? Tr(L"先格式化目标分区（仅对“清洁恢复系统”有效）")
                                  : m_opt.formatBlockLabel;
             if (!m_opt.formatBlockEnabled) t += Tr(L"（必须）");
             place(_T("ChkFmtB"), t, m_opt.formatBlock,
@@ -129,7 +131,7 @@ void CConfirmDlg::InitWindow() {
         }
         if (m_opt.showPreserveOld) {
             std::wstring t = m_opt.preserveOldLabel.empty()
-                                 ? Tr(L"保留旧系统（移到 ~old，可返回旧系统）")
+                                 ? Tr(L"保留旧系统供返回（移到 ~old）")
                                  : m_opt.preserveOldLabel;
             place(_T("ChkKeepOld"), t, m_opt.preserveOld,
                   m_opt.preserveOldEnabled);

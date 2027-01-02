@@ -80,6 +80,7 @@ void CMainForm::OpenTask(Task task) {
     m_flow.busy=false;
     m_staged=false;
     m_partial=false;
+    m_restoreDataImage=false;
     m_resultPath.clear();
     m_quick={};
     m_quickStopNote.clear();
@@ -99,7 +100,9 @@ void CMainForm::OpenTask(Task task) {
     for (auto id : {L"Silent",L"Universal",L"BootCheck",L"VerifyCheck",L"EspChk"})
         wizard::check(m_PaintManager,id,false);
     wizard::select(m_PaintManager,L"MethodBox",m_backupCold ? 1 : 0);
-    wizard::select(m_PaintManager,L"FormatBox",0);
+    // Fast WIM is the practical default for low-vCPU and virtual machines.
+    // ESD/LZMS remains available when smaller output matters more than time.
+    wizard::select(m_PaintManager,L"FormatBox",2);
     wizard::select(m_PaintManager,L"CpuCapBox",0);
     InvalidateImageSelection();
     m_defaultNote.clear();
@@ -190,6 +193,9 @@ wizard::View CMainForm::WizardView() {
     v.path=m_backupMode ? wizard::outputPath(m_backupPath,v.encrypted,v.format) : m_wimPath;
     v.completed=m_flow.page==Page::Result;
     v.partial=m_partial;
+    v.dataImage=v.completed && !m_backupMode && !v.bootOnly && m_restoreDataImage;
+    v.hotkey=m_hotkeyName;
+    if (v.dataImage) v.silent=false;
     v.staged=m_staged;
     if (m_flow.page==Page::Result && !m_resultPath.empty()) v.path=m_resultPath;
     v.status=m_lastStatus;
@@ -223,11 +229,10 @@ void CMainForm::SetIdleStatus() {
 void CMainForm::SyncWizardState() {
     m_flow.busy=m_busy.load() || m_cancelling.load();
     if (m_flow.inTask() && m_flow.task==Task::Quick) {
-        m_flow.file=m_pe && m_quick.ready() && m_quick.prepared->owner &&
-            wizard::selection(m_PaintManager,L"QuickIsoBox")==m_quick.iso &&
-            wizard::selection(m_PaintManager,L"QuickEditionBox")==m_quick.edition;
+        m_flow.file=m_pe && m_quick.ready() && m_quick.prepared->owner;
         m_flow.partition=m_flow.file && !m_partsScanning && m_quick.selected() &&
-            wizard::selection(m_PaintManager,L"QuickDiskBox")==m_quick.disk+1;
+            (wizard::selection(m_PaintManager,L"QuickDiskBox")<0 ||
+             wizard::selection(m_PaintManager,L"QuickDiskBox")==m_quick.disk+1);
         if (m_flow.checked && (m_flow.busy || m_flow.page!=Page::Review ||
             !m_flow.partition || !m_quick.unchanged(m_quickReview) ||
             !wizard::checked(m_PaintManager,L"Acknowledge") ||

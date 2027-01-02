@@ -942,6 +942,23 @@ static std::wstring BootCleanupTempDir() {
     return p;
 }
 
+// The public version text is localized and Easy deliberately omits numbers.
+// Check the fixed four-part build in the copied CLI's resource instead.
+bool CleanupWorkerBuildMatches(const std::wstring& path) {
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    if (!size || size > 1024 * 1024) return false;
+    std::vector<BYTE> data(size);
+    if (!GetFileVersionInfoW(path.c_str(), 0, size, data.data())) return false;
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT len = 0;
+    if (!VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &len) ||
+        !info || len < sizeof(*info) || info->dwSignature != VS_FFI_SIGNATURE)
+        return false;
+    return info->dwFileVersionMS == MAKELONG(SEEDRECOVER_MINOR, SEEDRECOVER_MAJOR) &&
+           info->dwFileVersionLS == MAKELONG(SEEDRECOVER_BUILD, SEEDRECOVER_PATCH);
+}
+
 // A SYSTEM task must not execute a worker from a user-writable download folder.
 // Create a private Admin/SYSTEM directory atomically; copy only runtime binaries.
 bool PrepareCleanupWorker(const std::wstring& id, std::wstring& worker,
@@ -991,8 +1008,8 @@ bool PrepareCleanupWorker(const std::wstring& id, std::wstring& worker,
     FindClose(find);
     if (ok) {
         std::string output;
-        ok = RunProcess(worker, L"version", output) == 0 &&
-             output.find(SEEDRECOVER_VERSION) != std::string::npos;
+        ok = CleanupWorkerBuildMatches(worker) &&
+             RunProcess(worker, L"version", output) == 0;
         if (!ok) LogWarn("protected cleanup worker version self-check failed: " + output);
     }
     return ok;

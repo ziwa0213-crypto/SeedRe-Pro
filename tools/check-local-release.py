@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import struct
 import zipfile
+import runpy
 
 from version import derive, read_macros
 
@@ -44,8 +45,8 @@ def main():
     out=args.directory.resolve(strict=True)
     info=derive(read_macros())
     exe=out/info["filename"]
-    x64=out/(exe.stem+"-x64.exe")
-    archive=out/(exe.stem+"-源码.zip")
+    x64=out/info["filename_x64"]
+    archive=out/info["source_filename"]
     for file in [exe,x64,archive]:
         check(file.is_file(),str(file)+" missing")
     check(sha(exe)==sha(ROOT/"dist/SeedRecover-Portable.exe"),"x86 compatibility copy")
@@ -58,6 +59,8 @@ def main():
     vi_spec.loader.exec_module(vi)
     errors=vi.check([exe,x64],strict_name=False)
     check(not errors,str(errors))
+    package = runpy.run_path(str(ROOT / "tools/package-source.py"))
+    package["verify_archive"](archive, package["source_manifest"]())
     with zipfile.ZipFile(archive) as z:
         entries=z.namelist()
         check(len(set(entries))==len(entries),"duplicate member")
@@ -72,7 +75,7 @@ def main():
             check(p.parts[1] not in {"build","build-x86","dist","temp","out","outputs"},"local output in ZIP")
             local=ROOT.joinpath(*p.parts[1:])
             check(local.resolve().is_relative_to(ROOT) and local.is_file(),n+" missing")
-            check(z.read(n)==local.read_bytes(),n+" differs from tested input")
+            check(z.read(n)==package["contents"](local.relative_to(ROOT)),n+" differs from tested input")
         check((SOURCE_ROOT+"/src/app/quick_install.cpp" in entries)==(SOURCE_ROOT=="SeedRe-Easy"),
               "wrong edition")
     print(f"Local release: PASS ({len(entries)} source entries, same payload x86/x64, independent single files)")

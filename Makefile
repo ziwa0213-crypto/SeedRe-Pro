@@ -147,19 +147,20 @@ INCLUDES = -isystem third_party/wimlib -Isrc
 # -s = 链接时剥符号表：发布体积显著下降（实测 x64 CLI -838KB / GUI -1.1MB /
 # EA 补写器 -495KB）；崩溃处理只用"模块+偏移"（PIT-084），不依赖符号表。
 LDFLAGS  = -static -mconsole -s
-LDLIBS   = -L$(WIMLIB) -l:libwim-15.dll -ladvapi32 -lole32 -loleaut32 -lwbemuuid -lshell32 -luuid -lgdi32 -lntdll -lversion -lbcrypt -lwinhttp
+LDLIBS   = -L$(WIMLIB) -l:libwim-15.dll -ladvapi32 -lole32 -loleaut32 -lwbemuuid -lshell32 -luuid -lgdi32 -lntdll -lversion -lbcrypt -lcrypt32 -lwinhttp
 
 # ---- 应用模块静态库（CLI 与 GUI 共用，避免双份编译 ODR 问题） ----
 APP_SRC = src/app/quick_media.cpp src/app/quick_install.cpp src/disk/quick_disk.cpp src/disk/disk.cpp src/disk/partinit.cpp src/disk/partinit_identity.cpp src/disk/partscript.cpp src/disk/mbrcode.cpp src/disk/iso9660.cpp src/disk/udf.cpp src/wim/wim.cpp src/wim/exclude.cpp \
       src/common/process.cpp src/common/logger.cpp src/common/progress.cpp \
       src/common/singleton.cpp src/common/sysinfo.cpp src/common/zip.cpp \
-      src/common/selfarch.cpp src/common/crash.cpp src/common/vss.cpp src/common/vss_diag.cpp src/common/vss_wmi.cpp src/common/wait.cpp src/common/i18n.cpp src/common/crypt.cpp src/common/portable_cache.cpp src/common/update.cpp src/common/lzma_codec.cpp \
+      src/common/selfarch.cpp src/common/crash.cpp src/common/vss.cpp src/common/vss_diag.cpp src/common/vss_wmi.cpp src/common/wait.cpp src/common/i18n.cpp src/common/crypt.cpp src/common/portable_cache.cpp src/common/update.cpp src/common/json_mini.cpp src/common/lzma_codec.cpp \
       src/common/relocate.cpp src/common/pathutil.cpp src/common/compname.cpp src/common/cpucap.cpp src/common/ea.cpp src/common/refscan.cpp src/common/bioskey.cpp src/boot/bcd.cpp src/boot/grub.cpp \
       src/boot/uefi.cpp src/boot/esp_identity.cpp src/boot/rescue_guard.cpp src/boot/bcd_parse.cpp src/boot/bootpath.cpp src/boot/bootself.cpp src/boot/task.cpp src/boot/bootfix.cpp \
       src/app/safety.cpp src/app/advice.cpp \
       src/app/shortcut.cpp src/app/ops_util.cpp src/app/ops_format.cpp src/app/ops_preserve.cpp src/app/ops_boot.cpp src/app/ops_selfpack.cpp src/app/ops_space.cpp src/app/ops_inplace.cpp src/app/ops_backup.cpp src/app/ops_returnold.cpp src/app/ops_staged.cpp src/app/ops_staged_menu.cpp src/app/imgsrc.cpp src/app/selfdiag.cpp src/app/selfdiag_cleanup.cpp src/app/universal.cpp src/app/request_precheck.cpp \
       src/app/swapleft.cpp src/app/old_system.cpp src/app/pending_task.cpp src/app/staged_identity.cpp src/app/menu_remove.cpp src/app/ui_text.cpp \
       src/app/ops_iso.cpp src/app/ops_iso_probe.cpp
+APP_SRC += src/plugin/plugin_manifest.cpp src/plugin/plugin_host.cpp src/plugin/plugin_process.cpp src/plugin/boot_broker.cpp src/plugin/package_manager.cpp src/plugin/package_signature.cpp src/app/plugin_boot.cpp src/app/plugin_boot_target.cpp src/app/plugin_ops.cpp
 APP_OBJS = $(patsubst src/%.cpp,$(OBJDIR)/app/%.o,$(APP_SRC))
 APP_LIB  = $(OBJDIR)/libapp.a
 
@@ -215,8 +216,8 @@ GUI_OUT = $(DISTDIR)/$(GUI_NAME)
 GUI_INCLUDES = -Isrc -isystem $(DUI_ROOT) -isystem $(DUI_ROOT)/Control -isystem $(DUI_ROOT)/Core -isystem $(DUI_ROOT)/Layout -isystem $(DUI_ROOT)/Utils
 # duilib 头文件对 ISO 一致性要求宽松，故保留 -fpermissive（仅作用于 include 链里的
 # 第三方头；它不抑制任何告警，自研 GUI 代码仍走 -Wall -Wextra -Werror，告警即失败）。
-GUI_FLAGS = -std=c++17 -O1 -fpermissive $(WARN_FLAGS) -DUNICODE -D_UNICODE -DWIN32 -D_WIN32_WINNT=0x0601 -D_stdcall=__stdcall -DUILIB_STATIC
-GUI_LDLIBS = -lgdi32 -lcomctl32 -limm32 -lole32 -loleaut32 -lwbemuuid -luuid -lmsimg32 -lshlwapi -luxtheme -ldwmapi -lwinmm -lgdiplus -ladvapi32 -lshell32 -lntdll -lversion -lversion -lbcrypt -lwinhttp
+GUI_FLAGS = -std=c++17 -Os -fpermissive $(WARN_FLAGS) -DUNICODE -D_UNICODE -DWIN32 -D_WIN32_WINNT=0x0601 -D_stdcall=__stdcall -DUILIB_STATIC
+GUI_LDLIBS = -lgdi32 -lcomctl32 -limm32 -lole32 -loleaut32 -lwbemuuid -luuid -lmsimg32 -lshlwapi -luxtheme -ldwmapi -lwinmm -lgdiplus -ladvapi32 -lshell32 -lntdll -lversion -lbcrypt -lcrypt32 -lwinhttp
 
 # ---- 提权清单（requireAdministrator）：windres 编成 .o 再链入 ----
 # 备份/还原核心功能（枚举分区、写 BCD/引导、wimlib 挂载）全需管理员权限，
@@ -381,13 +382,19 @@ $(BOOT_CLEANUP_OUT): $(BOOT_CLEANUP_SRC) src/boot/bcd.h src/boot/bootnames.h src
 # ---- 单元测试（0.7 线重做：2026-10-11 自 graveyard/tests 迁回；旧 45 用例对 0.7
 #      源码复验全绿后原样恢复，另补 0.7 新纯逻辑 DecideSwapLeftover 决策表用例）----
 TEST_SRC   = tests/tiny_test.cpp tests/unit_tests.cpp tests/main.cpp $(wildcard tests/test_*.cpp)
+# The optional point-restore lab is not shipped in either source edition.
+POINT_LAB := $(wildcard experiments/restorepoint_lab/b_win/point_restore_sidecar.cpp)
+ifeq ($(POINT_LAB),)
+TEST_SRC := $(filter-out tests/test_point_restore_sidecar.cpp,$(TEST_SRC))
+endif
 TEST_UNITS = src/common/sysinfo.cpp src/wim/exclude.cpp src/boot/task.cpp src/common/zip.cpp src/app/advice.cpp \
       src/common/i18n.cpp src/common/crypt.cpp src/common/selfarch.cpp src/common/relocate.cpp src/common/pathutil.cpp src/boot/bcd_parse.cpp src/boot/bootpath.cpp \
       src/common/ea.cpp src/common/refscan.cpp src/app/swapleft.cpp src/app/old_system.cpp src/common/logger.cpp src/common/bioskey.cpp \
       src/disk/partscript.cpp src/disk/partinit_identity.cpp src/boot/bootself.cpp src/common/process.cpp \
       src/app/ops_util.cpp src/app/ops_format.cpp src/app/ops_preserve.cpp src/boot/grub.cpp src/disk/disk.cpp \
-      src/boot/bcd.cpp src/boot/uefi.cpp src/boot/esp_identity.cpp src/boot/rescue_guard.cpp src/app/request_precheck.cpp src/app/pending_task.cpp src/app/staged_identity.cpp src/app/menu_remove.cpp src/common/portable_cache.cpp src/common/update.cpp src/common/singleton.cpp src/common/lzma_codec.cpp src/app/ui_text.cpp \
+      src/boot/bcd.cpp src/boot/uefi.cpp src/boot/esp_identity.cpp src/boot/rescue_guard.cpp src/app/request_precheck.cpp src/app/pending_task.cpp src/app/staged_identity.cpp src/app/menu_remove.cpp src/common/portable_cache.cpp src/common/update.cpp src/common/json_mini.cpp src/common/singleton.cpp src/common/lzma_codec.cpp src/app/ui_text.cpp \
       src/disk/iso9660.cpp src/disk/udf.cpp src/app/ops_iso.cpp src/common/vss.cpp src/common/vss_diag.cpp src/common/wait.cpp
+TEST_UNITS += src/plugin/plugin_manifest.cpp src/plugin/plugin_host.cpp src/plugin/plugin_process.cpp src/plugin/boot_broker.cpp src/plugin/package_manager.cpp src/plugin/package_signature.cpp src/app/plugin_boot.cpp src/app/plugin_ops.cpp
 TEST_BIN   = $(OBJDIR)/tests.exe
 # 测试与产品一样记录完整传递头依赖：只改 inline 决策/公共头也必须重编，
 # 不能靠 version.h 恰好发生变化才让测试程序更新。
@@ -399,7 +406,24 @@ $(OBJDIR)/tests/%.o: %.cpp
 -include $(TEST_OBJS:.o=.d)
 
 $(TEST_BIN): $(TEST_OBJS) $(LZMA_OBJS) Makefile | $(OBJDIR)
-	$(CXX) $(CXXFLAGS) $(TEST_OBJS) $(LZMA_OBJS) -o $(TEST_BIN) -static -mconsole -ladvapi32 -lole32 -luuid -lntdll -lbcrypt -lversion -lshell32 -lwinhttp
+	$(CXX) $(CXXFLAGS) $(TEST_OBJS) $(LZMA_OBJS) -o $(TEST_BIN) -static -mconsole -ladvapi32 -lole32 -luuid -lntdll -lbcrypt -lcrypt32 -lversion -lshell32 -lwinhttp
+
+PLUGIN_MOCK_OUT = $(OBJDIR)/plugin_mock_server.exe
+$(PLUGIN_MOCK_OUT): tests/plugin_mock_server.cpp src/plugin/plugin_server.cpp src/plugin/plugin_server.h src/common/json_mini.cpp src/common/json_mini.h | $(OBJDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) tests/plugin_mock_server.cpp src/plugin/plugin_server.cpp src/common/json_mini.cpp -o $@ -static -mconsole -municode -s
+
+PLUGIN_PACKAGE_PROBE_OUT = $(OBJDIR)/plugin_package_e2e_probe.exe
+$(PLUGIN_PACKAGE_PROBE_OUT): tests/plugin_package_e2e_probe.cpp $(APP_LIB) Makefile | $(OBJDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) tests/plugin_package_e2e_probe.cpp $(APP_LIB) -o $@ $(LDFLAGS) $(LDLIBS)
+
+ifneq ($(POINT_LAB),)
+POINT_SIDECAR_OUT = $(OBJDIR)/point_restore_sidecar.exe
+$(OBJDIR)/b_digest.o: experiments/restorepoint_lab/b_core/digest.c experiments/restorepoint_lab/b_core/digest.h | $(OBJDIR)
+	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -D_WIN32_WINNT=0x0601 -Iexperiments/restorepoint_lab/b_core -c $< -o $@
+$(POINT_SIDECAR_OUT): experiments/restorepoint_lab/b_win/point_restore_sidecar.cpp experiments/restorepoint_lab/b_win/point_job.cpp experiments/restorepoint_lab/b_win/point_job.hpp experiments/restorepoint_lab/b_win/point_plan.cpp experiments/restorepoint_lab/b_win/point_plan.hpp experiments/restorepoint_lab/b_win/point_catalog.hpp src/plugin/plugin_server.cpp src/plugin/plugin_server.h src/common/json_mini.cpp src/common/json_mini.h $(OBJDIR)/b_digest.o | $(OBJDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) -Iexperiments/restorepoint_lab/b_core experiments/restorepoint_lab/b_win/point_restore_sidecar.cpp experiments/restorepoint_lab/b_win/point_job.cpp experiments/restorepoint_lab/b_win/point_plan.cpp src/plugin/plugin_server.cpp src/common/json_mini.cpp $(OBJDIR)/b_digest.o -o $@ -static -mconsole -municode -s -lshell32
+
+endif
 
 # 崩溃探针（不进 make check —— 它会真的崩）。产物在 tests\crash-out\（gitignore）。
 CRASH_PROBE = $(OBJDIR)/crash_probe.exe
@@ -424,7 +448,9 @@ RESCUE_VMLINUZ = bootfiles/vmlinuz-zjrestore
 RESCUE_SRC = src/common/version.h $(wildcard bootfiles/alpine/*) \
              bootfiles/zjrestore-lite.sh bootfiles/zjswap.sh \
              bootfiles/zjswap-undo.sh bootfiles/setup-swap.sh \
-             bootfiles/zjlog.sh bootfiles/zjtarget.sh bootfiles/ntfs-boot-code.bin \
+             bootfiles/zjlog.sh bootfiles/zjtarget.sh bootfiles/zjbootdispatch.sh \
+             bootfiles/zj-plugin-complete.sh \
+             bootfiles/ntfs-boot-code.bin \
              bootfiles/ntfs-boot-cont.bin bootfiles/zj-restore-boot.exe \
              bootfiles/zjfont.psf bootfiles/zjzhmap.sed
 
@@ -452,7 +478,16 @@ $(OBJDIR)/wim_append_probe.exe: tests/wim_append_probe.cpp $(APP_LIB) | $(OBJDIR
 $(OBJDIR)/wim_extract_probe.exe: tests/wim_extract_probe.cpp $(APP_LIB) | $(OBJDIR)
 	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(APP_LIB) -o $@ $(LDFLAGS) -municode $(LDLIBS)
 
-check: all $(TEST_BIN) $(CLI_OUT) $(GUI_OUT) $(CHECK_OUT) $(OBJDIR)/wim_append_probe.exe $(OBJDIR)/wim_extract_probe.exe build/portable_stub.exe build/portable_stub_gui.exe
+# Disposable-VM-only BIOS Boot Broker probe. Not part of check/package output.
+plugin-boot-probe: $(OBJDIR)/plugin_boot_vm_probe.exe
+$(OBJDIR)/plugin_boot_vm_probe.exe: tests/plugin_boot_vm_probe.cpp $(APP_LIB) | $(OBJDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(APP_LIB) -o $@ $(LDFLAGS) -municode $(LDLIBS)
+
+uefi-boot-files-probe: $(OBJDIR)/uefi_boot_files_probe.exe
+$(OBJDIR)/uefi_boot_files_probe.exe: tests/uefi_boot_files_probe.cpp $(APP_LIB) | $(OBJDIR)
+	$(CXX) $(CXXFLAGS) $(INCLUDES) $< $(APP_LIB) -o $@ $(LDFLAGS) -municode $(LDLIBS)
+
+check: all $(TEST_BIN) $(PLUGIN_MOCK_OUT) $(POINT_SIDECAR_OUT) $(CLI_OUT) $(GUI_OUT) $(CHECK_OUT) $(OBJDIR)/wim_append_probe.exe $(OBJDIR)/wim_extract_probe.exe build/portable_stub.exe build/portable_stub_gui.exe
 	$(TEST_BIN)
 	$(PYTHON) tools/test-wim-append.py "$(OBJDIR)/wim_append_probe.exe" "$(DISTDIR)"
 	$(PYTHON) tools/test-wim-extract.py "$(OBJDIR)/wim_extract_probe.exe" "$(DISTDIR)"
@@ -469,11 +504,15 @@ check: all $(TEST_BIN) $(CLI_OUT) $(GUI_OUT) $(CHECK_OUT) $(OBJDIR)/wim_append_p
 	$(PYTHON) tools/check-i18n.py
 	$(PYTHON) tools/check-widths.py
 	$(PYTHON) tests/test_main_skin.py
+# 源码交付包范围（2026-12-11）：孵化中的 experiments/ 留在仓库但不随源码交付
+	$(PYTHON) tests/test_source_package.py
 	$(PYTHON) tests/test_wizard_flow.py
 	$(PYTHON) tests/test_quick_install.py
 	$(SELF) -f Makefile ARCH=$(ARCH) wizard-test
 # Check toolbox command mapping and task-specific options.
 	$(PYTHON) tests/test_menu_text.py
+# 长期测试台：只读盘点、叶盘清理、压缩/恢复及 reparse 防越界
+	$(PYTHON) tests/test_bench_storage.py
 # 用户 2026-12-01：备份完成弹窗只保留「确定 / 打开镜像位置」
 	$(PYTHON) tests/test_backup_completed_dialog.py
 # 冷备份救援脚本：--config 而不是 --exclude；同名目标需显式同意
@@ -496,6 +535,7 @@ check: all $(TEST_BIN) $(CLI_OUT) $(GUI_OUT) $(CHECK_OUT) $(OBJDIR)/wim_append_p
 	@bash tests/test_rescue_triage.sh
 	@bash tests/test_conf_credible.sh
 	@bash tests/test_fallback_identity.sh
+	@bash tests/test_plugin_boot_dispatch.sh
 	@bash tests/test_gpt_guid.sh "$(PYTHON)"
 	@bash tests/test_disk_serial.sh
 	@bash tests/test_target_identity.sh "$(PYTHON)"
@@ -523,7 +563,7 @@ package: ea-apply boot-cleanup launchers updater build/portable_stub.exe build/p
 # 自足引导资产（2026-10-27，用户反馈 2：极简 PE 无 bootsect/bcdboot/bcdedit）：
 #   mbr-boot-code.bin  磁盘 MBR 引导代码（440B，分区向导用）
 #   ntfs-boot-code.bin / ntfs-boot-cont.bin  微软 NTFS PBR（426B + 4096B）
-#   bcd\bios.bcd / bcd\uefi.bcd  BCD 模板（BIOS 静态；UEFI 运行时替换两处 GUID）
+#   bcd\bios.bcd / bcd\uefi.bcd  BCD 模板（BIOS 静态；UEFI 运行时绑定分区与物理盘 GUID）
 	@copy /Y bootfiles\mbr-boot-code.bin dist\bootfiles\ >nul
 	@copy /Y bootfiles\ntfs-boot-code.bin dist\bootfiles\ >nul
 	@copy /Y bootfiles\ntfs-boot-cont.bin dist\bootfiles\ >nul
@@ -570,6 +610,7 @@ package: ea-apply boot-cleanup launchers updater build/portable_stub.exe build/p
 # 内嵌图标；x64\SeedRecoverUI.exe 与 SeedRecoverUI_x86.exe 的窗口/任务栏图标
 # 由 main_win.cpp 运行时读这个文件，删掉它窗口图标会退回系统默认。
 	@copy /Y resources\SeedRecover.ico dist\resources\SeedRecover.ico >nul
+
 	@if not exist dist\skin mkdir dist\skin
 	@copy /Y skin\main.xml dist\skin\ >nul
 	@copy /Y skin\main-chrome.png dist\skin\ >nul
@@ -729,16 +770,23 @@ source-package:
 
 # Isolated GUI demo. No app/boot/disk objects or elevation manifest.
 .PHONY: wizard-demo
-wizard-demo: $(OBJDIR)/SeedRe-Demo.exe
-$(OBJDIR)/gui/preview_rc.o: tests/wizard_preview.rc tests/wizard_preview.manifest src/common/version.h resources/SeedRecover.ico skin/main.xml lang/en.lang | $(OBJDIR)/gui
+WIZARD_PREVIEW_EXE = $(OBJDIR)/SeedRe-Easy-Preview-$(ARCH).exe
+wizard-demo: $(WIZARD_PREVIEW_EXE)
+$(OBJDIR)/gui/preview_rc.o: tests/wizard_preview.rc tests/wizard_preview.manifest src/common/version.h resources/SeedRecover.ico skin/main.xml skin/confirm.xml skin/passwd.xml lang/en.lang | $(OBJDIR)/gui
 	$(WINDRES) -I tests -I skin -I lang -I resources $< -o $@
-WIZARD_DEMO_SRC = tests/wizard_preview.cpp src/common/i18n.cpp $(OBJDIR)/gui/ui_skin.o $(OBJDIR)/gui/wizard_view.o $(OBJDIR)/gui/wizard_paint.o $(OBJDIR)/gui/preview_rc.o $(DUI_LIB)
+# Never reuse production GUI objects: the preview omits external skins and file drops.
+WIZARD_UI = $(addprefix $(OBJDIR)/gui/preview_,initdisk_dlg.o confirm_dlg.o passwd_dlg.o ui_skin.o wizard_view.o wizard_paint.o)
+$(OBJDIR)/gui/preview_%.o: src/gui/%.cpp Makefile | $(OBJDIR)/gui
+	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) -DSEEDRE_PREVIEW -MMD -MP -c $< -o $@
+-include $(WIZARD_UI:.o=.d)
+WIZARD_DEMO_SRC = tests/wizard_preview.cpp src/common/i18n.cpp $(WIZARD_UI) $(OBJDIR)/gui/preview_rc.o $(DUI_LIB)
+WIZARD_DEMO_LIBS = -lgdi32 -lcomctl32 -limm32 -lole32 -loleaut32 -luuid -lmsimg32 -lshlwapi -luxtheme -ldwmapi -lwinmm -lgdiplus -lshell32
 .PHONY: wizard-capture
 wizard-capture: $(OBJDIR)/wizard_capture.exe
-$(OBJDIR)/wizard_capture.exe: $(WIZARD_DEMO_SRC)
-	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) -DWIZARD_CAPTURE $^ -o $@ -static -mwindows -municode -s $(GUI_LDLIBS)
-$(OBJDIR)/SeedRe-Demo.exe: $(WIZARD_DEMO_SRC)
-	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) $^ -o $@ -static -mwindows -municode -s $(GUI_LDLIBS)
+$(OBJDIR)/wizard_capture.exe: $(WIZARD_DEMO_SRC) tests/preview_session.h
+	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) -DSEEDRE_PREVIEW -DWIZARD_CAPTURE $(WIZARD_DEMO_SRC) -o $@ -static -mwindows -municode -s $(WIZARD_DEMO_LIBS)
+$(WIZARD_PREVIEW_EXE): $(WIZARD_DEMO_SRC) tests/preview_session.h
+	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) -DSEEDRE_PREVIEW $(WIZARD_DEMO_SRC) -o $@ -static -mwindows -municode -s $(WIZARD_DEMO_LIBS)
 
 # Isolated real window tests use a mock startup and a disposable two-index WIM.
 .PHONY: wizard-test

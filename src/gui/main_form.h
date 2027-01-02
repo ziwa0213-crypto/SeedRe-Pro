@@ -235,6 +235,10 @@ private:
     bool AskInPlaceRestoreConfirm(const seedrecover::PartitionInfo& part,
                                   const std::wstring& logNote,
                                   const std::wstring& bootNote);
+    // 空分区/数据分区镜像的就地确认框：保留现有文件（覆盖同名）或格式化并写入，
+    // 不提供系统留旧/改机器名/修引导等系统专属选项。
+    bool AskInPlaceDataRestoreConfirm(const seedrecover::PartitionInfo& part,
+                                      const std::wstring& logNote);
     // 32 位 Windows 7 + GPT：只提示、不阻断，默认「取消」。返回 false = 用户取消。
     // silent=true（静默还原）不弹框，只记日志，仍按原流程继续。
     bool AskWin7X86GptWarning(bool win7x86, bool targetIsGpt, bool silent);
@@ -265,8 +269,10 @@ private:
     // PIT-211：确认框里的选项（A 引擎先格式化 / B 引擎 format|keep / 改机器名）
     bool        m_formatSwap = false;
     std::string m_targetMode = "format";
-    bool        m_formatTarget = true;  // 就地还原是否格式化（false=只清空内容）
+    bool        m_formatTarget = true;  // 就地还原是否格式化（false=清空内容；overlay 时不清理）
     bool        m_preserveOld = false;   // 就地还原：旧系统移到 ~old
+    // 2026-12-12：没有旧系统时的“直接恢复系统”：不格式化、不清空，镜像覆盖现有文件。
+    bool        m_overlayInstall = false;
     std::wstring m_computerName;
     bool        m_restoreKeepOld = false;  // swap 时 true=保留 ~old 可返回；block 恒 false
     bool        m_keepExistingOld = false;  // 旧任务兼容字段；2026-12-09 起新任务恒为 false（旧系统只保留一个）
@@ -279,6 +285,9 @@ private:
     // 已确认镜像为 32 位 Windows 7（WIM 元数据或后台读 ntoskrnl/winload 得到）。
     // 只在目标为 GPT 时进入警告；worker 写、UI 线程 join 后读。
     bool        m_restoreImageWin7X86 = false;
+    // 镜像分类（preflight worker 写，UI 线程 join 后读）：空分区/数据分区镜像
+    // 走数据分区就地还原（不要求 winload、不修引导、不保留/回退旧系统）。
+    bool        m_restoreDataImage = false;
     std::wstring m_restoreWarnings;
     std::wstring m_placementNote;
     std::wstring m_restoreDrivers;
@@ -298,7 +307,7 @@ private:
     bool m_quickWriting=false, m_quickConfirming=false;
     void RebuildQuick();
     void FillQuickView(wizard::View& view);
-    void QuickScan(const std::wstring& manual=std::wstring());
+    void QuickScan();
     void QuickPick();
     void QuickPrepare();
     void QuickTargets();
@@ -376,6 +385,11 @@ private:
     // 1.0.0.96：更多功能 → 从 ISO 中提取 ESD/WIM（选 ISO → 候选 → 目录/空间 →
     // 带百分比进度与取消 → wimlib 校验 → 填主界面镜像框）。
     void ExtractIsoFlow(const std::wstring& path = {});
+    // Feature-package management (install/upgrade, verify, enable/disable,
+    // uninstall and interrupted-upgrade recovery). All disk work is backgrounded.
+    void ManagePluginsFlow();
+    void RunPluginOperation(int operation, const std::string& argument,
+                            const std::string& command = {});
     void VerifyImageAsync();
     void StartMenuToggle(bool install,
                          const std::string& engine = "swap");  // 异步入口
@@ -454,6 +468,9 @@ private:
     // 修复引导（2026-10-28）：confirm=false 用于「被安全软件拦截 → 重试」的二次进入
     // （重试时不再重复确认框，直接开跑）。
     void StartRepairBoot(bool confirm = true);
+    // 2026-12-12 用户定稿：清空整块硬盘后打开现有「为新硬盘创建分区」向导。
+    // 只在 GUI 主线程调用；枚举/清空/复核在后台任务里。
+    void StartWipeWholeDiskFlow();
     void OnFixBootTargetsReady();
     // 异机还原（2026-10-21，0.9）：勾选框状态。
     bool IsUniversalChecked();
@@ -497,6 +514,8 @@ private:
     std::vector<seedrecover::PartitionStyle> m_partStyles;
     std::vector<std::wstring> m_partSerials;
     // 新硬盘分区向导 / 修复引导 的 worker 回传（主线程读）。
+    // 2026-12-12：整盘清空后只允许该编号的空盘进入向导，避免多空盘选错。
+    int m_initDiskPreferred = -1;
     std::wstring m_initErr;
     std::string m_initLog;
     std::string m_fixMsg;
@@ -579,6 +598,9 @@ private:
     // 由 WIM 元数据或 StartMenuScan 后台探测回传（worker 写、UI join 后读）。
     bool              m_menuWin7X86 = false;
     bool              m_menuInstall = false;  // 本次操作是装(true)还是删(false)
+    // 2026-12-12：UEFI 常驻启动项当前热键名（如 F12）；空 = 尚未查询。
+    // 只在热键子菜单探测/修改后更新，不做阻塞式固件查询。
+    std::wstring      m_hotkeyName;
     // 进度节流（100ms）
     std::chrono::steady_clock::time_point m_lastProgressPost;
     // 最近一次**真正发出**的阶段原串（worker 线程写）：阶段名一变就放行、不再

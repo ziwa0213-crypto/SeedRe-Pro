@@ -549,6 +549,12 @@ TEST(menu_lst_marks_persistent_and_temporary_entry_kind) {
     CHECK(WriteMenuLst(f.root + L"\\", log));
     CHECK(ReadStagedTextFile(f.Path(L"menu.lst"), text, detail));
     CHECK_CONTAINS(text, " zjentry=menu\n");
+    CHECK_CONTAINS(text,
+        "kernel /Program\\ Files/SeedRecoverEasy/System/Rescue/vmlinuz-zjrestore ");
+    CHECK_CONTAINS(text,
+        "initrd /Program\\ Files/SeedRecoverEasy/System/Rescue/"
+        "initramfs-zjrestore.cpio.gz\n");
+    CHECK(text.find("/SeedRecover/boot/") == std::string::npos);
     CHECK(WriteMenuLst(f.root + L"\\", log, /*temporary=*/true));
     CHECK(ReadStagedTextFile(f.Path(L"menu.lst"), text, detail));
     CHECK_CONTAINS(text, " zjentry=temp\n");
@@ -810,12 +816,23 @@ TEST(menu_empty_binding_can_be_snapshotted_and_conditionally_removed_without_aut
     CHECK(!DeleteMenuBindingFileIfMatches(path, "", log));
     CHECK(ReadMenuBindingSnapshot(path, text, detail) == MenuBindingRead::Readable);
     CHECK_EQ(text, OwnedConf());
-    CHECK(f.Put(L"restore-task.conf", ""));
+    // Use non-empty bytes and an exclusive byte-range lock. A zero-byte file
+    // can be reported readable without ReadFile once an open slips through a
+    // transient antivirus/filter handle; this form must remain unreadable.
+    CHECK(f.Put(L"restore-task.conf", "locked-snapshot"));
     HANDLE lock = CreateFileW(path.c_str(), GENERIC_READ, 0, nullptr, OPEN_EXISTING, 0, nullptr);
     CHECK(lock != INVALID_HANDLE_VALUE);
+    OVERLAPPED lockRange{};
+    CHECK(lock != INVALID_HANDLE_VALUE &&
+          LockFileEx(lock, LOCKFILE_EXCLUSIVE_LOCK, 0, MAXDWORD, MAXDWORD,
+                     &lockRange));
     CHECK(ReadMenuBindingSnapshot(path, text, detail) == MenuBindingRead::Failed);
     CHECK(!DeleteMenuBindingFileIfMatches(path, "", log));
-    if (lock != INVALID_HANDLE_VALUE) CloseHandle(lock);
+    if (lock != INVALID_HANDLE_VALUE) {
+        UnlockFileEx(lock, 0, MAXDWORD, MAXDWORD, &lockRange);
+        CloseHandle(lock);
+    }
+    CHECK(f.Put(L"restore-task.conf", ""));
     CHECK(SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_READONLY));
     CHECK(DeleteMenuBindingFileIfMatches(path, "", log));
     CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);

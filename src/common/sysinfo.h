@@ -4,6 +4,7 @@
 //   镜像信息（显示在文件名下方）：`20260921 Windows 10 IoT 企业版 LTSC 21H2 19044.4046 备份`
 //   默认文件名：`20260921Win10.19044备份.esd`
 // 数据来源：HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion 的注册表值。
+#include <cstdint>
 #include <string>
 
 namespace seedrecover {
@@ -11,6 +12,8 @@ namespace seedrecover {
 struct SystemDescription {
     std::wstring full;      // "Windows 10 IoT 企业版 LTSC 21H2 19044.4046"（取不到则空）
     std::wstring shortTag;  // "Win10.19044"（文件名用；取不到则空）
+    std::wstring editionId; // 注册表 EditionID（用于版本能力判断）
+    uint32_t buildNumber = 0; // CurrentBuildNumber，例如 19044
 };
 
 // 注册表原始值（DescribeRunningSystem 读出来；单独抽出来是为了**可单元测试**——

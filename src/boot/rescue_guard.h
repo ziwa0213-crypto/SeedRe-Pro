@@ -102,6 +102,15 @@ inline bool MustRemoveBootEntryAfterFailure(bool payloadRemoved) {
     return payloadRemoved;
 }
 
+// 部署前源资产门禁：所有本次要写的 bootfiles 源都必须可读。任一缺失时
+// 调用方必须在删除 ESP 旧载荷之前失败；否则会先删掉可用载荷、再因源缺失
+// 写不回去（2026-12-12 单文件缓存内层 EXE 现场）。
+inline bool RescueSourcesAllReadable(const std::vector<bool>& readable) {
+    for (bool ok : readable)
+        if (!ok) return false;
+    return true;
+}
+
 // 删除后写失败的用户提示（用户 2026-11-07 指定文案）。
 inline std::string RescuePayloadWriteFailedMessage() {
     return Tr("救援载荷写入失败，请重试或更换介质。");

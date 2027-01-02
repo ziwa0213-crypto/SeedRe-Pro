@@ -26,7 +26,7 @@ private:
 
 namespace wizard {
 struct View {
-    bool partial = false, staged = false, completed = false;
+    bool partial = false, staged = false, completed = false, dataImage = false;
     bool pe = false, demo = false, loading = false, scanning = false;
     bool usb = false, empty = false, sourceMissing = false, usbSelected = false;
     bool silent = false, encrypted = false, esp = false, verify = false, universal = false;
@@ -36,7 +36,7 @@ struct View {
     bool quickFound=false, quickPrepared=false, quickHasDisks=false;
     std::wstring quickLayout, quickVolumes, quickSummary;
     SaveProblem saveProblem=SaveProblem::None;
-    std::wstring path, image, part, partDetail, note, status;
+    std::wstring path, image, part, partDetail, note, status, hotkey;
     bool append() const { return method == 3 || method == 4; }
     bool reboot() const { return method == 2; }
     std::wstring settings(Task t) const;

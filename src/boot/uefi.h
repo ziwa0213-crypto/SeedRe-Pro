@@ -96,6 +96,9 @@ inline bool UefiEntryTargetsEsp(const std::vector<BYTE>& data,
 // espRoot 形如 L"S:\\"（mountvol X: /s 挂上的 ESP 根），exeDir 提供 bootfiles。
 // temporary=true：日常还原的一次性条目（不同描述，首启只清它）；
 // temporary=false：用户显式「安装菜单」的常驻条目。
+// 新部署只把 shim + GRUB + 配置放进 ESP；内核与 initramfs 由 GRUB 从程序
+// 目录的 System\Rescue 读取。该纯函数供部署与回归共用，路径含空格时仍须可启动。
+std::string BuildGrubRescueConfig(const std::wstring& rescueDir);
 bool InstallUefiBootEntry(const std::wstring& espRoot,
                           const std::wstring& exeDir, std::string& log,
                           bool temporary = false, int* installedNum = nullptr);
@@ -227,15 +230,13 @@ inline SoftItemVerdict EspSoftItemVerdict(bool espHas, bool srcHas) {
 }
 
 // ── Secure Boot 下的引导走法（PIT-063/PIT-066 对比）──────────────
-//   Grub    ：固件启动项 → shimx64.efi（微软签名）→ grubx64.efi(= **Canonical
-//             签名的 Ubuntu GRUB**，shim 内嵌的正是同一把证书，**无需 MOK 注册**)
-//             → grub.cfg 用普通 `linux`/`initrd` 命令加载我们的内核 + initramfs。
-//             ⭐ 如果 GRUB 的普通命令不校验内核签名，这就是**零注册零成本**的正解。
+//   Grub    ：固件启动项 → shimx64.efi（微软双签）→ Debian 签名 GRUB（无需 MOK）
+//             → 固定前缀 /EFI/debian/grub.cfg → 从程序目录 NTFS 加载内核 + initramfs。
 //   Shim    ：固件启动项 → shimx64.efi → grubx64.efi(= **我们签名的 UKI**)。
 //             标准机制，但首次要在 MokManager 注册我们的公钥。
 //   Bootapp ：BCD bootapp → efiloader.efi → UKI。**实测在 SB 开启时走不通**
 //             （`nointegritychecks` 被策略保护，PIT-065）。
-// 环境变量 `ZJ_SB_MODE` = `shim`（默认）| `grub` | `bootapp`。
+// 环境变量 `ZJ_SB_MODE` = `grub`（默认）| `bootapp`。
 enum class SbMode { None, Shim, Bootapp, Grub };
 SbMode CurrentSbMode();
 const char* SbModeName(SbMode m);

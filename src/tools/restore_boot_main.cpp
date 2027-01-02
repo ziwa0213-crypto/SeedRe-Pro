@@ -1,6 +1,6 @@
 // zj-restore-boot.exe —— “恢复引导菜单”首启清理器
 //
-// 日常还原（非「安装菜单」）把本程序投放到新系统 ProgramData，并由公共
+// 日常还原（非「安装菜单」）把本程序投放到新系统的单一产品目录，并由公共
 // 启动文件夹的 cmd 在第一次登录时启动；启动时先弹说明框，再自行请求 UAC
 // （非提权进程 → MessageBox → ShellExecute runas），删除**临时**引导项：
 //   - UEFI：描述为 "SeedRecover Temporary Restore" 的 Boot#### + BootNext；
@@ -53,7 +53,7 @@ void Log(const std::string& s) {
     }
 }
 
-std::wstring ProgramData() {
+std::wstring ProgramDataRoot() {
     wchar_t buf[MAX_PATH] = {};
     DWORD n = GetEnvironmentVariableW(L"ProgramData", buf, MAX_PATH);
     if (n > 0 && n < MAX_PATH) return buf;
@@ -64,8 +64,14 @@ std::wstring ProgramData() {
     return s + L"\\ProgramData";
 }
 
-// 本程序在 ProgramData 下的固定子目录（%ProgramData%\SeedRecover）。
-constexpr wchar_t kProgramDataSubdir[] = L"\\SeedRecover";
+std::wstring ProductStateDir() {
+    const std::wstring pd = ProgramDataRoot();
+    if (pd.size() >= 2 && pd[1] == L':') {
+        std::wstring drive = pd.substr(0, 1);
+        return drive + L":\\SeedRecover\\State";
+    }
+    return {};
+}
 
 std::wstring Sys32(const wchar_t* exe) {
     wchar_t dir[MAX_PATH] = {};
@@ -373,11 +379,10 @@ bool SelfElevate(const std::wstring& logDir) {
 }
 
 // PIT-211：B 引擎的改机器名 —— Linux 侧只会把名字写进
-// %ProgramData%\SeedRecover\computer-name.txt，这里在首次登录（已提权）时落到
+// <system-drive>\SeedRecover\State\computer-name.txt，这里在首次登录（已提权）时落到
 // 注册表。与 Rename-Computer 等价；新名字要**下次重启**才生效（Windows 机制）。
 void ApplyComputerName() {
-    const std::wstring p = ProgramData() + kProgramDataSubdir +
-                           L"\\computer-name.txt";
+    const std::wstring p = ProductStateDir() + L"\\computer-name.txt";
     HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                            OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) return;
@@ -440,7 +445,7 @@ void ApplyComputerName() {
 
 void RemoveStartupCmd() {
     const std::wstring p =
-        ProgramData() +
+        ProgramDataRoot() +
         L"\\Microsoft\\Windows\\Start Menu\\Programs\\Startup\\SeedRecover-RestoreBoot.cmd";
     SetFileAttributesW(p.c_str(), FILE_ATTRIBUTE_NORMAL);
     if (DeleteFileW(p.c_str()))
@@ -453,8 +458,7 @@ void RemoveStartupCmd() {
 // 标记必须带结果（ok=1 / ok=0）：Startup 的 cmd 只认 ok=1 才自删，
 // ok=0 时保留 cmd 与 helper，下次登录重试。见 boot/cleanup_marker.h。
 void WriteDoneMarker(bool ok) {
-    const std::wstring p = ProgramData() + kProgramDataSubdir +
-                           L"\\boot-cleanup.done";
+    const std::wstring p = ProductStateDir() + L"\\boot-cleanup.done";
     HANDLE h = CreateFileW(p.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -475,7 +479,7 @@ void NotifyCleanupFailure() {
     const wchar_t* msg =
         L"临时引导项清理未完成（NVRAM 可能被写保护或已写满）。\n\n"
         L"系统会在下次登录时自动重试；如多次失败，请查看\n"
-        L"%ProgramData%\\SeedRecover\\boot-cleanup.log 并以管理员身份运行\n"
+        L"%SystemDrive%\\SeedRecover\\State\\boot-cleanup.log 并以管理员身份运行\n"
         L"zj-restore-boot.exe。";
     MessageBoxW(nullptr, msg, L"SeedRecover 引导清理",
                 MB_OK | MB_ICONWARNING | MB_SETFOREGROUND | MB_TOPMOST);
@@ -486,8 +490,8 @@ void NotifyCleanupFailure() {
 int wmain(int argc, wchar_t** argv) {
     const bool elevatedArg =
         argc > 1 && wcscmp(argv[1], L"--elevated") == 0;
-    const std::wstring pd = ProgramData() + kProgramDataSubdir;
-    CreateDirectoryW((ProgramData()).c_str(), nullptr);
+    const std::wstring pd = ProductStateDir();
+    CreateDirectoryW((pd.substr(0, pd.rfind(L'\\')).c_str()), nullptr);
     CreateDirectoryW(pd.c_str(), nullptr);
     gLog = pd + L"\\boot-cleanup.log";
 

@@ -4,7 +4,9 @@
 
 #include "selfarch.h"  // AppDir()（PIT-206 驱动导出目录）
 
+#include <cwchar>
 #include <cwctype>
+#include <iterator>
 #include <mutex>
 
 #include "portable_cache.h"  // 救援资产按需物化（单文件首启优化）
@@ -86,6 +88,8 @@ std::wstring PortableOriginDir() {
     std::wstring d(origin);
     while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/'))
         d.pop_back();
+    if (d.size() == 2 && d[1] == L':')
+        d += L'\\';
     return d;
 }
 
@@ -97,6 +101,62 @@ std::wstring PortableSourcePath() {
     if (GetFileAttributesW(src) == INVALID_FILE_ATTRIBUTES)
         return std::wstring();
     return std::wstring(src);
+}
+
+std::wstring DefaultProductRoot() {
+    wchar_t value[32768] = {};
+    std::wstring base;
+    for (const wchar_t* name : {L"ProgramW6432", L"ProgramFiles"}) {
+        const DWORD n = GetEnvironmentVariableW(name, value,
+                                                static_cast<DWORD>(std::size(value)));
+        if (n == 0 || n >= std::size(value)) continue;
+        std::wstring candidate = TrimSpaces(std::wstring(value, n));
+        while (candidate.size() > 3 &&
+               (candidate.back() == L'\\' || candidate.back() == L'/'))
+            candidate.pop_back();
+        if (candidate.size() >= 3 && candidate[1] == L':' &&
+            (candidate[2] == L'\\' || candidate[2] == L'/')) {
+            base = std::move(candidate);
+            break;
+        }
+    }
+    if (base.empty()) {
+        wchar_t windows[32768] = {};
+        const UINT n = GetWindowsDirectoryW(windows,
+                                            static_cast<UINT>(std::size(windows)));
+        if (n >= 3 && n < std::size(windows) && windows[1] == L':') {
+            base = std::wstring(1, windows[0]) + L":\\Program Files";
+        }
+    }
+    return base.empty() ? std::wstring() : JoinPath(base, L"SeedRecoverEasy");
+}
+
+std::wstring ProductRootFromOrigin(const std::wstring& originDir) {
+    std::wstring origin = TrimSpaces(originDir);
+    while (origin.size() > 3 &&
+           (origin.back() == L'\\' || origin.back() == L'/'))
+        origin.pop_back();
+    const size_t slash = origin.find_last_of(L"\\/");
+    const std::wstring leaf = slash == std::wstring::npos
+                                  ? origin
+                                  : origin.substr(slash + 1);
+    if (_wcsicmp(leaf.c_str(), L"SeedRecoverEasy") == 0 && origin.size() >= 3)
+        return origin;
+
+    // Easy single-file launches install into the machine-wide Program
+    // Files location. An explicitly named SeedRecoverEasy folder was preserved
+    // above as a user-selected portable installation.
+    return DefaultProductRoot();
+}
+
+std::wstring ProductRootDir() {
+    if (IsPortableRuntime()) {
+        const std::wstring origin = PortableOriginDir();
+        if (!origin.empty()) {
+            return ProductRootFromOrigin(origin);
+        }
+    }
+    return AppDir();
 }
 
 bool PortableSourceOutsideTarget(const std::wstring& sourcePath,
@@ -178,26 +238,9 @@ std::wstring CurrentUserName() {
 }
 
 std::wstring DriversRoot() {
-    // PIT-212：单文件"加驱动"版把驱动打在**包内**（AppDir\Drivers）——
-    // 便携运行时也要优先用它，否则异机还原的"自动调用"找不到刚打进去的驱动。
-    const std::wstring inApp = AppDir() + L"\\Drivers";
-    if (GetFileAttributesW(inApp.c_str()) != INVALID_FILE_ATTRIBUTES)
-        return inApp;
-    wchar_t origin[MAX_PATH + 1] = {};
-    if (GetEnvironmentVariableW(L"ZJ_ORIGIN_DIR", origin, MAX_PATH) > 0 &&
-        origin[0]) {
-        std::wstring d(origin);
-        while (d.size() > 3 && (d.back() == L'\\' || d.back() == L'/'))
-            d.pop_back();
-        if (!d.empty()) {
-            const std::wstring cand = d + L"\\Drivers";
-            // 可写判定：能建目录（或已存在）才算
-            if (GetFileAttributesW(cand.c_str()) != INVALID_FILE_ATTRIBUTES ||
-                CreateDirectoryW(cand.c_str(), nullptr))
-                return cand;
-        }
-    }
-    return AppDir() + L"\\Drivers";
+    const std::wstring root = ProductRootDir();
+    if (root.empty()) return std::wstring();
+    return JoinPath(root, L"Drivers");
 }
 
 }  // namespace seedrecover

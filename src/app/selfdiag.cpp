@@ -18,6 +18,7 @@
 #include "../common/crash.h"  // WriteProcessMiniDump / FindProcessIdsByName
 #include "../common/i18n.h"
 #include "../common/logger.h"
+#include "../common/pathutil.h"
 #include "../common/process.h"
 #include "../common/refscan.h"
 #include "../common/relocate.h"
@@ -780,6 +781,21 @@ int DiagReportText(std::string& out, const std::vector<DiskInfo>* disks) {
         snprintf(buf, sizeof(buf), "[diag] ours-boot-assets: %s\n",
                  ours.empty() ? "(none)" : ours.c_str());
         out += buf;
+        // 2026-12-12：单文件缓存内层 EXE 可能没有 bootfiles；支持包需要
+        // 一眼看出本次实际使用的救援资产根和两个核心文件是否存在。
+        {
+            const std::wstring bd = BootAssetDirFor(AppDir());
+            const bool kernel =
+                GetFileAttributesW((bd + L"\\bootfiles\\vmlinuz-zjrestore").c_str()) !=
+                INVALID_FILE_ATTRIBUTES;
+            const bool initramfs =
+                GetFileAttributesW((bd + L"\\bootfiles\\initramfs-zjrestore.cpio.gz").c_str()) !=
+                INVALID_FILE_ATTRIBUTES;
+            snprintf(buf, sizeof(buf),
+                     "[diag] boot-assets: dir=%s kernel=%d initramfs=%d\n",
+                     ToUtf8(bd).c_str(), kernel ? 1 : 0, initramfs ? 1 : 0);
+            out += buf;
+        }
     }
     // 存储/USB 控制器清单（用户 2026-10-04 需求，A5）：救援层排查"驱动覆盖/行为
     // 差异"时，必须能知道这台机器用的什么控制器。⚠️ `Enum\PCI` 受 ACL 保护

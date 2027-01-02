@@ -294,14 +294,12 @@ void CMainForm::ShowRescueFailureNotice() {
     }
 }
 
-// N20 批2（④）：救援层回滚成功后，在旧系统 ProgramData\SeedRecover 写下一行
+// N20 批2（④）：救援层回滚成功后，在旧系统 SeedRecover\State 写下一行
 // "上次任务未完成"标记。这里**读到即删**（先删再提示，避免二次打扰），提示里给
 // 求助渠道；只碰这一个文件，不写注册表/启动项/服务。
 void CMainForm::ShowPendingTaskNotice() {
-    wchar_t pd[MAX_PATH] = {};
-    if (!::GetEnvironmentVariableW(L"ProgramData", pd, MAX_PATH) || !pd[0]) return;
     std::wstring content;
-    if (!seedrecover::TakePendingTaskMarker(pd, content)) return;
+    if (!seedrecover::TakePendingTaskMarker(ProductRootDir(), content)) return;
     LogInfo("pending-task marker consumed (self-deleted)");
     std::wstring msg = Tr(L"上次还原任务未完成：系统已回滚到原来的系统。");
     // 标记里的 when= 行帮用户对上时间；没有就不显示这一行。

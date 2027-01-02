@@ -1,64 +1,82 @@
-"""Keep the whole-disk operation separate from ordinary partition restore."""
+"""Keep easy install scoped to one PE-selected volume and one detected image."""
 from pathlib import Path
 from xml.etree import ElementTree as ET
 import unittest
 
-ROOT=Path(__file__).resolve().parents[1]
-def source(f): return (ROOT/f).read_text('utf8')
-class QuickInstallTest(unittest.TestCase):
-    def test_explicit_home_action(self):
-        nodes={e.get('name'):e for e in ET.parse(ROOT/'skin/main.xml').iter()}
-        self.assertIn('QuickTask',nodes.keys(),'Home has no dedicated whole-disk installation action')
-        self.assertIsNone(nodes['QuickTask'].get('shortcut'))
-        self.assertNotIn('QuickTask',source('src/gui/main_win.cpp'))
-        self.assertIn('QuickTask',source('src/gui/main_form_notice.cpp'))
-        self.assertIn('QuickTask',source('tests/wizard_preview.cpp'))
-    def test_preserve_other_flows(self):
-        self.assertIn('if (!VerifyPlanDisk(p, /*requireEmpty=*/true, why))',source('src/disk/partinit.cpp'))
-        self.assertNotIn('RunQuickInstall(',source('src/gui/main_form_restore.cpp'))
-        self.assertNotIn('RunQuickInstall(',source('tests/wizard_preview.cpp'))
-        self.assertNotIn('RunQuickInstall(',source('src/cli/main.cpp'))
-    def test_explicit_consent_is_bound_to_the_same_request(self):
-        form=source('src/gui/main_form_quick.cpp').split('void CMainForm::QuickStart()')[1]
-        ordered=['m_flow.canRun()', 'm_quickReview', 'CConfirmDlg::Ask2','false,warning',
-                 'm_quick.unchanged(req)','if(answer!=1 || !same) return;',
-                 'req.confirmed=true;', 'q::RunQuickInstall(']
-        pos=[form.index(token) for token in ordered]
-        self.assertEqual(pos,sorted(pos))
-        self.assertNotIn('RebootNow',form)
-        self.assertNotIn('IsSilent',form)
-        self.assertNotIn('m_selPart',form)
-        self.assertIn('m_quick.disk=i-1;',source('src/gui/main_form_quick.cpp'))
-        self.assertIn('m_quick.unchanged(m_quickReview)',source('src/gui/main_form_ui.cpp'))
-    def test_full_verification_and_readback(self):
-        core=source('src/app/quick_install.cpp')
-        for key in ['!r.confirmed','!IsWinPE()', 'iso.pin(', 'wim.pin(', 'engine.Verify(',
-                    'protectRuntime(', 'writer.check(', 'FindUniqueStagedTarget(',
-                    'restore.verifiedInstallTarget=verifiedTarget', 'RestorePath::InPlace',
-                    'QuickSourceDisk(', 'PortableSourcePath()', 'ActiveLogPath()']:
-            self.assertIn(key,core)
-        body=core.split('void RunQuickInstall(')[1]
-        order=['!r.confirmed','OpLockGuard lease','verifyInstallImage(','writer.bind(',
-               'writer.erase(', 'writer.create(', 'createdSystem(', 'StageRestore(',
-               'VerifyEspBcd(', 'notify(100,']
-        offsets=[body.index(s) for s in order]
-        self.assertEqual(offsets,sorted(offsets))
-        device=source('src/disk/quick_disk.cpp')
-        self.assertIn('s.bound.h,IOCTL_DISK_DELETE_DRIVE_LAYOUT',device)
-        self.assertIn('FSCTL_LOCK_VOLUME',device)
-        self.assertIn('s.steps.erase(s.steps.begin())',device)
-        self.assertIn('step.script.find("clean")',device)
-        self.assertNotIn('noerr',device.lower())
-        self.assertNotIn('Shutdown',core)
-        self.assertNotIn('RebootNow',core)
-    def test_media_cleanup_is_scoped(self):
-        media=source('src/app/quick_media.cpp')
-        self.assertIn('SameImageIdentity(id,now)',media)
-        self.assertIn('SetFileInformationByHandle',media)
-        self.assertNotIn('DeleteFileW(',media)
-        self.assertNotIn('MOVEFILE_REPLACE_EXISTING',media)
-        self.assertIn('FILE_ATTRIBUTE_REPARSE_POINT',media)
-        self.assertIn('temp->iso=iso.release()',media)
-        self.assertNotIn('plan.overwrite=true',media)
+ROOT = Path(__file__).resolve().parents[1]
 
-if __name__=='__main__':unittest.main()
+
+def source(path):
+    return (ROOT / path).read_text("utf-8")
+
+
+class QuickInstallTest(unittest.TestCase):
+    def test_home_action_only_selects_a_target_letter(self):
+        skin = source("skin/main.xml")
+        nodes = {element.get("name"): element for element in ET.fromstring(skin).iter()}
+        self.assertIn("QuickTask", nodes)
+        for obsolete in ("QuickIsoBox", "QuickEditionBox", "QuickPick", "QuickRead"):
+            self.assertIn(obsolete, nodes)
+            self.assertEqual(nodes[obsolete].get("visible"), "false")
+        self.assertIn("QuickDiskBox", nodes)
+        self.assertIn("选择盘符后格式化", nodes["QuickTask"].get("tooltip", ""))
+
+    def test_pe_source_is_discovered_without_manual_selection(self):
+        media = source("src/app/quick_media.cpp")
+        form = source("src/gui/main_form_quick.cpp")
+        for name in ("install.wim", "install.esd"):
+            self.assertIn(name, media)
+        self.assertIn('parent.c_str(),L"sources"', media)
+        self.assertIn("QuickSourceDisk", source("src/app/quick_install.cpp"))
+        self.assertIn("DRIVE_REMOVABLE", media)
+        self.assertIn("directInstallFile", media)
+        self.assertNotIn("q::inspect(", form)
+        self.assertIn("正在查找 PE 盘内的 install.wim/install.esd", form)
+        self.assertIn("q::discover(q::localRoots()", form)
+        self.assertIn("m_quick.edition=0", form)
+        self.assertIn("QuickTargets()", form)
+        self.assertIn("install.wim/install.esd", form)
+
+    def test_install_uses_existing_partition_restore_path(self):
+        core = source("src/app/quick_install.cpp")
+        self.assertNotIn("QuickDiskWriter", core)
+        self.assertNotIn("IOCTL_DISK_DELETE_DRIVE_LAYOUT", core)
+        self.assertIn("RestorePath::InPlace", core)
+        self.assertIn("restore.formatTarget=true", core)
+        self.assertIn("PrepareTargetVolumeChecked", source("src/app/ops_inplace.cpp"))
+        self.assertIn("BuildStagedTargetIdentity", core)
+        self.assertIn("sameTargetLocation", core)
+        self.assertIn("verifiedInstallTarget", core)
+
+    def test_full_image_and_target_checks_precede_formatting(self):
+        core = source("src/app/quick_install.cpp")
+        self.assertIn("engine.Verify(", core)
+        run = core.split("void RunQuickInstall(", 1)[1]
+        ordered = [
+            "verifyInstallImage(",
+            "BuildStagedTargetIdentity(",
+            "restore.path=RestorePath::InPlace",
+            "restore.formatTarget=true",
+            "StageRestore(",
+        ]
+        offsets = [run.index(token) for token in ordered]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn("FILE_SHARE_READ", core)
+
+    def test_only_selected_volume_is_described_as_formatted(self):
+        form = source("src/gui/main_form_quick.cpp")
+        view = source("src/gui/wizard_view.cpp")
+        self.assertIn("格式化所选盘符", form)
+        self.assertIn("其他分区保留", form)
+        self.assertIn("m_quick.targets", form)
+        self.assertIn("格式化哪个盘符", view)
+        self.assertNotIn("清空整块硬盘", form + view)
+
+    def test_other_restore_and_cli_paths_are_unchanged(self):
+        self.assertNotIn("RunQuickInstall(", source("src/gui/main_form_restore.cpp"))
+        self.assertNotIn("RunQuickInstall(", source("src/cli/main.cpp"))
+        self.assertIn("Task::Quick", source("src/gui/main_form_notice.cpp"))
+
+
+if __name__ == "__main__":
+    unittest.main()

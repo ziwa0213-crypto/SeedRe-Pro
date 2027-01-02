@@ -16,6 +16,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -29,22 +30,39 @@ namespace {
 // 无参数 → 开 SeedRecoverUI.exe（GUI）。
 const wchar_t* kCliExe = L"SeedRecover.exe";
 const wchar_t* kGuiExe = L"SeedRecoverUI.exe";
-const wchar_t* kTitle = L"SeedRe Easy";
 
 std::wstring DirOf(const std::wstring& p) {
     const size_t k = p.find_last_of(L"\\/");
-    if (k == 2 && p[1] == L':') return p.substr(0, 3);
-    return k == std::wstring::npos ? std::wstring(L".") : p.substr(0, k);
+    if (k == std::wstring::npos) return std::wstring(L".");
+    if (k == 2 && p.size() > 2 && p[1] == L':') return p.substr(0, 3);
+    return p.substr(0, k);
 }
 
-std::wstring AppDataDir() {
-    wchar_t buf[MAX_PATH] = {};
-    if (GetEnvironmentVariableW(L"LOCALAPPDATA", buf, MAX_PATH) > 0 &&
-        buf[0])
-        return buf;
-    if (GetWindowsDirectoryW(buf, MAX_PATH))
-        return std::wstring(buf) + L"\\Temp";
-    return L".";
+std::wstring ProductRootForOrigin(const std::wstring& origin) {
+    std::wstring base = origin;
+    while (base.size() > 3 &&
+           (base.back() == L'\\' || base.back() == L'/'))
+        base.pop_back();
+    const size_t slash = base.find_last_of(L"\\/");
+    const std::wstring leaf = slash == std::wstring::npos
+                                  ? base
+                                  : base.substr(slash + 1);
+    if (_wcsicmp(leaf.c_str(), L"SeedRecoverEasy") == 0 && base.size() >= 3)
+        return base;
+    wchar_t value[32768] = {};
+    for (const wchar_t* name : {L"ProgramW6432", L"ProgramFiles"}) {
+        const DWORD n = GetEnvironmentVariableW(name, value,
+                                                static_cast<DWORD>(sizeof(value) / sizeof(value[0])));
+        if (n == 0 || n >= sizeof(value) / sizeof(value[0])) continue;
+        std::wstring root(value, n);
+        while (root.size() > 3 &&
+               (root.back() == L'\\' || root.back() == L'/'))
+            root.pop_back();
+        if (root.size() >= 3 && root[1] == L':' &&
+            (root[2] == L'\\' || root[2] == L'/'))
+            return root + L"\\SeedRecoverEasy";
+    }
+    return std::wstring();
 }
 
 bool ReadExact(HANDLE h, void* buf, DWORD n) {
@@ -110,7 +128,8 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         CloseHandle(h);
         const wchar_t* message = L"This file is not a valid SeedRecover portable.";
         if (wantCli) std::fwprintf(stderr, L"%ls\n", message);
-        else MessageBoxW(nullptr, message, kTitle, MB_OK | MB_ICONERROR);
+        else MessageBoxW(nullptr, message, seedrecover::Tr(L"芥子还原"),
+                         MB_OK | MB_ICONERROR);
         return 1;
     }
     unsigned long long payload = 0;
@@ -122,24 +141,26 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
 
     // PIT-268: never overwrite a live/partial cache. Keep the fixed app path
     // and migrate runtime evidence only after a complete, verified extraction.
+    const std::wstring origin = DirOf(self);
+    const std::wstring productRoot = ProductRootForOrigin(origin);
     seedrecover::portable::CacheSession cache;
     std::string cacheError;
     const bool prepared = seedrecover::portable::PrepareCache(
-        h, payload, total, AppDataDir() + L"\\SeedRecoverEasy", cache, cacheError);
+        h, payload, total, productRoot + L"\\Runtime", cache, cacheError);
     CloseHandle(h);
     if (!prepared) {
         std::wstring detail(cacheError.begin(), cacheError.end());
         std::wstring message = seedrecover::Tr(L"无法准备单文件工作目录，未启动程序。旧文件和待执行任务已保留。\n"
             L"请关闭正在运行的芥子还原，检查磁盘空间和目录权限后重试。\n\n") + detail;
         if (wantCli) std::fwprintf(stderr, L"%ls\n", message.c_str());
-        else MessageBoxW(nullptr, message.c_str(), kTitle, MB_OK | MB_ICONERROR);
+        else MessageBoxW(nullptr, message.c_str(), seedrecover::Tr(L"芥子还原"),
+                         MB_OK | MB_ICONERROR);
         return 1;
     }
     const std::wstring dest = cache.app;
 
-    // 告诉子进程"原始单文件在哪" —— imgsearch 用它先扫用户真正放文件的目录
-    //（否则解压到 %LOCALAPPDATA% 后，"exe 上一级"规则扫的是程序目录，找不到镜像）。
-    SetEnvironmentVariableW(L"ZJ_ORIGIN_DIR", DirOf(self).c_str());
+    // 告诉子进程单文件原件所在目录；运行文件本身全部留在同一产品根目录。
+    SetEnvironmentVariableW(L"ZJ_ORIGIN_DIR", origin.c_str());
 
     // 缓存命中方式只作诊断，不影响动作：reuse-quick=包身份+大小/时间封签，
     // reuse-verify=逐项 SHA-256，extract=本次解包。GUI 启动日志会原样记录，
@@ -184,7 +205,8 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
     if (GetFileAttributesW(target.c_str()) == INVALID_FILE_ATTRIBUTES) {
         const wchar_t* message = L"Extraction incomplete (main program missing).";
         if (wantCli) std::fwprintf(stderr, L"%ls\n", message);
-        else MessageBoxW(nullptr, message, kTitle, MB_OK | MB_ICONERROR);
+        else MessageBoxW(nullptr, message, seedrecover::Tr(L"芥子还原"),
+                         MB_OK | MB_ICONERROR);
         return 1;
     }
     // 把原始命令行（去掉本 exe 那一段）透传

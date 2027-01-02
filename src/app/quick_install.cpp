@@ -3,6 +3,7 @@
 #include "quick_install.h"
 #include "ops.h"
 #include "ops_internal.h"
+#include "boot/grub.h"
 #include "boot/uefi.h"
 #include "common/i18n.h"
 #include "common/logger.h"
@@ -76,14 +77,14 @@ bool environment(const Prepared& media,int edition,Environment& env,std::wstring
     env={};
     if(!IsWinPE() || !media.owner || edition<0 || size_t(edition)>=media.editions.size() ||
        !mediaBootCompatible(media,media.editions[edition])) {
-        why=Tr(L"请从 PE 启动，并选择与电脑匹配的 Windows 版本。");return false;
+        why=Tr(L"请从 PE 启动，并重新读取 PE 盘内的 Windows 镜像。");return false;
     }
     env.pe=true;
     if(!unchanged(media.iso.identity) || !unchanged(media.file) ||
        ComparePathVolumes(media.iso.identity,media.file)!=PathVolumeRelation::Same ||
        !protect(env,media.iso.identity.canonicalPath,false) ||
        !protect(env,media.file.canonicalPath,false)) {
-        why=Tr(L"无法核对镜像所在的硬盘。请重新选择本地或 U 盘上的 ISO。");return false;
+        why=Tr(L"无法核对 PE 镜像所在的硬盘，请重新插好 PE 盘后再试。");return false;
     }
     if(!protectRuntime(env)) {
         why=Tr(L"无法核对程序和临时文件的位置。请把 EXE 放在另一块可写的 U 盘上运行。");return false;
@@ -92,25 +93,13 @@ bool environment(const Prepared& media,int edition,Environment& env,std::wstring
     env.known=true;
     return true;
 }
-PartInitPlan partPlan(const Choice& t) {
-    PartInitPlan result;
-    result.diskIndex=t.disk.index;
-    result.diskSerial=t.disk.serial;
-    result.diskModel=t.disk.model;
-    result.diskLocator=t.disk.locator;
-    result.diskSizeBytes=t.disk.sizeBytes;
-    result.scheme=t.plan.scheme;
-    result.systemGb=t.plan.systemGb;
-    result.createData=t.plan.data;
-    return result;
-}
 bool verifyInstallImage(const Prepared& media,const ImageDesc& wanted,const Notice& notice,std::wstring& reason) {
     WimEngine engine;
     const auto& path=media.file.canonicalPath;
     std::vector<ImageDesc> editions;
     if(!engine.ok() || engine.Probe(path,reason)!=0 || engine.QuickPrecheck(path,reason)!=0 ||
        engine.ListImages(path,editions)!=0) {
-        if(reason.empty()) reason=Tr(L"读取安装文件失败，请换用完整的 Windows ISO。");
+        if(reason.empty()) reason=Tr(L"读取安装文件失败，请检查 PE 盘内的 install.wim 或 install.esd。");
         return false;
     }
     int count=0;
@@ -140,7 +129,7 @@ bool verifyInstallImage(const Prepared& media,const ImageDesc& wanted,const Noti
        (media.uefi && (!has(L"\\Windows\\System32\\winload.efi") ||
                         !has(L"\\Windows\\Boot\\EFI\\bootmgfw.efi"))) ||
        (!media.uefi && !has(L"\\Windows\\Boot\\PCAT\\bootmgr"))) {
-        reason=Tr(L"安装镜像缺少 Windows 系统或启动文件，请换用完整的 ISO。");return false;
+        reason=Tr(L"安装镜像缺少 Windows 系统或启动文件，请更换 PE 盘内的完整镜像。");return false;
     }
     int last=-1;
     const int rc=engine.Verify(path,[&](int pct,const std::string&){
@@ -165,11 +154,16 @@ bool candidates(const Prepared& media,int edition,std::vector<Choice>& out,std::
     if(!environment(media,edition,env,why)) return false;
     for(const auto& d:env.disks) {
         if(!eligible(d,env)) continue;
-        const auto plan=layout(d,media.uefi,media.editions[edition].sizeBytes);
-        if(!plan.valid || !QuickDiskSupported(d)) continue;
-        out.push_back({d,plan,QueryDiskHealth(d.index).caution});
+        for(const auto& p:d.parts) {
+            if(!eligibleTarget(d,p,env,media.uefi,media.editions[edition].sizeBytes+2*GiB)) continue;
+            Layout plan;
+            plan.valid=true;
+            plan.scheme=media.uefi?DiskScheme::Gpt:DiskScheme::Mbr;
+            plan.systemGb=p.sizeBytes/GiB;
+            out.push_back({d,p,plan,QueryDiskHealth(d.index).caution});
+        }
     }
-    if(out.empty()) why=Tr(L"没有可用的内置硬盘。请把软件和 ISO 放在另一块可写的 U 盘上，再刷新硬盘。");
+    if(out.empty()) why=Tr(L"没有可用的目标盘符。请准备一个 NTFS 分区，并把安装镜像放在 PE 盘中。");
     return true;
 }
 
@@ -177,44 +171,27 @@ void RunQuickInstall(const Request& r,const Notice& notify,Outcome& out) {
     out={};
     if(!r.confirmed || !r.media || !notify || !r.media->owner ||
        r.edition<0 || size_t(r.edition)>=r.media->editions.size() || !r.target.plan.valid || !IsWinPE()) {
-        out.reason=Tr(L"请在 PE 中重新选择镜像和硬盘，并确认清空整盘。");return;
+        out.reason=Tr(L"请在 PE 中重新读取安装镜像并选择目标盘符。");return;
     }
     try {
         OpLockGuard lease;
         if(!lease.ok()) {out.reason=Tr(L"另一个任务正在运行，请稍后再试。");return;}
         FilePin iso,wim;
-        QuickDiskWriter writer;
         const auto& media=*r.media;
         const auto& edition=media.editions[r.edition];
         const auto& disk=r.target.disk;
-        const auto& plan=r.target.plan;
+        const auto& target=r.target.target;
         std::wstring why;
         RestoreRequest restore;
-        PartitionInfo selected;
-        DiskInfo created;
         const auto verifiedTarget=[&] {
             if(!IsWinPE() || !unchanged(media.file) || !unchanged(media.iso.identity) ||
-               selected.letter.empty() || created.parts.empty() || !writer.check(created)) return false;
+               target.letter.empty()) return false;
             const auto all=EnumerateDisks(true);
-            PartitionInfo actual;
-            std::string detail;
-            if(!FindUniqueStagedTarget(restore.confirmedTargetIdentity,all,actual,detail) ||
-               selected.volumeName!=actual.volumeName || selected.letter!=actual.letter ||
-               selected.diskIndex!=actual.diskIndex || selected.partNumber!=actual.partNumber ||
-               selected.guid!=actual.guid || selected.mbrSignature!=actual.mbrSignature) return false;
-            unsigned serials=0,exact=0;
-            for(const auto& d:all) {
-                if(serialKey(d.serial)==serialKey(created.serial)) ++serials;
-                if(d.index==disk.index && sameDevice(created,d) && sameLayout(created,d)) ++exact;
-            }
-            return serials==1 && exact==1 && writer.check(created);
+            return sameTargetLocation(disk,target,all);
         };
-        auto current=[&](Environment& env,bool before) {
+        auto current=[&](Environment& env) {
             if(!environment(media,r.edition,env,why)) return false;
-            if(!matches(disk,env,before) || !samePlan(plan,layout(disk,media.uefi,edition.sizeBytes))) {
-                why=Tr(L"硬盘身份或分区方案已变化，请重新选择硬盘。");return false;
-            }
-            return true;
+            return matchesTarget(disk,target,env,media.uefi,edition.sizeBytes+2*GiB);
         };
         Steps steps;
         steps.cancelled=[&]{return !notify(-1,L"");};
@@ -224,63 +201,39 @@ void RunQuickInstall(const Request& r,const Notice& notify,Outcome& out) {
                 why=Tr(L"镜像已更改或正被占用，请重新读取。");return false;
             }
             Environment env;
-            return current(env,true) && verifyInstallImage(media,edition,notify,why);
+            return current(env) && verifyInstallImage(media,edition,notify,why);
         };
         steps.revalidate=[&]{
             if(!notify(40,Tr(L"正在复核硬盘和分区方案…"))) return false;
             Environment env;
-            if(!current(env,true)) return false;
+            if(!current(env)) return false;
             if(QueryDiskHealth(disk.index).caution && !r.target.healthWarning) {
                 why=Tr(L"检测到新的硬盘健康警告，已停止。请先检查硬盘。");return false;
             }
-            if(!writer.bind(disk,partPlan(r.target),why)) return false;
-            return notify(41,Tr(L"即将清空所选硬盘…"));
+            return notify(41,Tr(L"即将格式化 ")+target.letter+Tr(L": 分区…"));
         };
-        steps.erase=[&]{return writer.erase(why);};
-        steps.create=[&]{
-            return writer.create([&](int pct,const std::string&){
-                return notify(42+std::clamp(pct,0,100)/10,Tr(L"正在分区并快速格式化…"));
-            },why);
-        };
+        steps.erase=[&]{return true;};
+        steps.create=[&]{return true;};
         steps.readBack=[&]{
-            if(!notify(53,Tr(L"正在核对新建的 Windows 分区…"))) return false;
-            const auto letters=writer.letters();
-            for(int i=0;i<12;++i) {
-                if(i) Sleep(300);
-                if(steps.cancelled()) return false;
-                Environment env;
-                if(!current(env,false)) return false;
-                for(const auto& d:env.disks) if(d.index==disk.index) {
-                    PartitionInfo p;
-                    if(!writer.check(d) ||
-                       !createdSystem(d,plan,letters.system,letters.esp,letters.data,p)) continue;
-                    const auto id=BuildStagedTargetIdentity(p,d.serial);
-                    std::string detail;
-                    PartitionInfo unique;
-                    if(id.empty() || !FindUniqueStagedTarget(id,env.disks,unique,detail) ||
-                        unique.diskIndex!=p.diskIndex || unique.partNumber!=p.partNumber ||
-                        unique.volumeName!=p.volumeName || unique.letter!=p.letter ||
-                        media.uefi!=UseUefiBootFor(p) || p.freeBytes<edition.sizeBytes+2*GiB) continue;
-                    created=d;
-                    selected=p;
-                    restore.verifiedInstallTarget=verifiedTarget;
-                    restore.image=media.file.canonicalPath;
-                    restore.disk=int(p.diskIndex);
-                    restore.part=int(p.partNumber);
-                    restore.index=edition.index;
-                    restore.confirmedTargetIdentity=id;
-                    restore.confirmedTargetVolume=p.volumeName;
-                    restore.path=RestorePath::InPlace;
-                    restore.preparation=PreparationChoice::Reextract;
-                    restore.engine="swap";
-                    restore.repairBoot=true;
-                    restore.formatTarget=false; // DiskPart already formatted the new NTFS volume.
-                    restore.targetMode="keep";
-                    return true;
-                }
-            }
-            why=Tr(L"无法确认新建的系统分区或启动方式。已停止写入 Windows，请检查硬盘。");
-            return false;
+            if(!notify(53,Tr(L"正在核对 ")+target.letter+Tr(L": 分区…"))) return false;
+            Environment env;
+            if(!current(env)) return false;
+            const auto id=BuildStagedTargetIdentity(target,disk.serial);
+            if(id.empty()) { why=Tr(L"无法确认目标盘符的唯一身份。"); return false; }
+            restore.verifiedInstallTarget=verifiedTarget;
+            restore.image=media.file.canonicalPath;
+            restore.disk=int(target.diskIndex);
+            restore.part=int(target.partNumber);
+            restore.index=edition.index;
+            restore.confirmedTargetIdentity=id;
+            restore.confirmedTargetVolume=target.volumeName;
+            restore.path=RestorePath::InPlace;
+            restore.preparation=PreparationChoice::Reextract;
+            restore.engine="swap";
+            restore.repairBoot=true;
+            restore.formatTarget=true;
+            restore.targetMode="format";
+            return true;
         };
         steps.apply=[&]() -> int {
             if(!notify(55,Tr(L"正在安装 Windows…"))) return 6;
@@ -300,18 +253,32 @@ void RunQuickInstall(const Request& r,const Notice& notify,Outcome& out) {
             // An applied WIM alone is insufficient. Verify the boot files on the new disk.
             out.filesApplied=true;
             notify(99,Tr(L"正在确认 Windows 启动文件…"));
-            const auto windows=selected.letter+L":\\Windows";
+            const auto windows=target.letter+L":\\Windows";
             const auto present=[&](const wchar_t* file) {
                 WIN32_FILE_ATTRIBUTE_DATA data{};
                 return GetFileAttributesExW((windows+file).c_str(),GetFileExInfoStandard,&data) &&
                     !(data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&
                     (data.nFileSizeLow || data.nFileSizeHigh);
             };
-            const auto esp=std::wstring(1,writer.letters().esp)+L":\\";
             std::string detail;
-            if(!verifiedTarget() || !present(L"\\System32\\config\\SYSTEM") ||
-               !present(media.uefi?L"\\System32\\winload.efi":L"\\System32\\winload.exe") ||
-               !(media.uefi?VerifyEspBcd(esp,windows,detail):BiosBcdLooksValid(selected.letter[0],detail))) {
+            bool bootOk=verifiedTarget() && present(L"\\System32\\config\\SYSTEM") &&
+                present(media.uefi?L"\\System32\\winload.efi":L"\\System32\\winload.exe");
+            if (bootOk && media.uefi) {
+                std::wstring espRoot;
+                bool guidMatched=false;
+                std::string espLog;
+                if (!AcquireEspRoot(espRoot,guidMatched,espLog,int(target.diskIndex))) {
+                    bootOk=false;
+                    detail=espLog;
+                } else {
+                    bootOk=VerifyEspBcd(espRoot,windows,detail);
+                    UnmountEsp(espRoot,espLog);
+                    if (!espLog.empty()) detail+=" "+espLog;
+                }
+            } else if (bootOk) {
+                bootOk=BiosBcdLooksValid(target.letter[0],detail);
+            }
+            if(!bootOk) {
                 why=Tr(L"Windows 已写入，但启动文件核对失败。请在 PE 中检查并修复引导。");
                 LogWarn("quick: boot verification incomplete "+detail);
                 return RESTORE_BOOT_UNFIXED;

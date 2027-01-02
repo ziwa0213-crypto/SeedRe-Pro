@@ -6,6 +6,7 @@
 #include "../common/xpress.h"  // PIT-213：单文件载荷压缩
 #include "ops.h"
 #include "staged_identity.h"
+#include "plugin_ops.h"
 #include "shortcut.h"
 #include "swapleft.h"
 #include "universal.h"
@@ -82,6 +83,15 @@ int StageReturnOld(const PartitionInfo& target, std::string& err,
                    bool* needReboot, bool allowBootPathMismatch) {
     if (needReboot)
         *needReboot = false;
+    {
+        std::string pluginBoot;
+        if (!EnsureNoActivePluginBootLease(pluginBoot)) {
+            err = std::string(Tr("检测到尚未结束的插件启动任务，本次操作尚未修改目标：")) +
+                  "\n" + pluginBoot;
+            LogError(err);
+            return 1;
+        }
+    }
 
     // 等启动期后台残留清理收尾（与 StageRestore 同款，别在它还没收手时动盘）
     if (!target.letter.empty())

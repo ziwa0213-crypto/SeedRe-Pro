@@ -15,34 +15,14 @@ std::wstring oneLine(std::wstring text) {
         if(c<L' ' || (c>=0x202a && c<=0x202e) || (c>=0x2066 && c<=0x2069)) c=L' ';
     return text;
 }
-std::wstring driveLetters(const DiskInfo& d) {
-    std::wstring s;
-    for(const auto& p:d.parts) if(!p.letter.empty()) {
-        if(!s.empty()) s+=L"  ";
-        s+=p.letter+L":";
-    }
-    return s;
-}
-std::wstring diskTitle(const DiskInfo& d) {
-    wchar_t amount[48]{};
-    swprintf(amount,48,L"%.1f GB",double(d.sizeBytes)/q::GiB);
-    const auto letters=driveLetters(d);
-    return Tr(L"磁盘 ")+std::to_wstring(d.index)+Tr(L"  ·  ")+amount+Tr(L"  ·  ")+
-        oneLine(d.model)+(letters.empty()?L"":std::wstring(Tr(L"  ·  "))+letters);
+std::wstring targetTitle(const q::Choice& choice) {
+    const auto& p=choice.target;
+    const auto label=p.label.empty()?(p.volumeName.empty()?Tr(L"未命名"):p.volumeName):p.label;
+    return p.letter+L":  "+oneLine(label)+Tr(L"  ·  ")+std::to_wstring(p.sizeBytes/q::GiB)+Tr(L" GB  ·  ")+
+        oneLine(choice.disk.model);
 }
 std::wstring editionTitle(const ImageDesc& img) {
     return std::to_wstring(img.index)+Tr(L"  ·  ")+oneLine(img.name)+(img.arch==9?L"  (x64)":L"  (x86)");
-}
-std::wstring layoutTitle(const q::Choice& choice) {
-    const auto& plan=choice.plan;
-    const bool gpt=plan.scheme==DiskScheme::Gpt;
-    std::wstring title=gpt?L"GPT":L"MBR";
-    title+=std::wstring(Tr(L"  ·  "))+Tr(L"系统 ")+std::to_wstring(plan.systemGb)+L" GB";
-    if(plan.data) {
-        const auto remaining=(choice.disk.sizeBytes-(gpt?316:0)*q::MiB)/q::GiB;
-        title+=std::wstring(Tr(L"  ·  "))+Tr(L"数据约 ")+std::to_wstring(remaining-plan.systemGb)+L" GB";
-    } else title+=std::wstring(Tr(L"  ·  "))+Tr(L"不单独建数据分区");
-    return title;
 }
 struct ScanResult {
     std::vector<q::Iso> images;
@@ -65,11 +45,11 @@ void CMainForm::RebuildQuick() {
         if(m_quick.found.size()>1) name+=Tr(L"  ·  ")+oneLine(iso.entry.firstEntryPath);
         images.push_back(name);
     }
-    if(images.empty()) images.push_back(Tr(L"手动选择 ISO 或重新查找"));
+    if(images.empty()) images.push_back(Tr(L"正在自动查找 PE 中的 install.wim/install.esd"));
     if(m_quick.prepared)
         for(const auto& img:m_quick.prepared->editions) editions.push_back(editionTitle(img));
-    targets.push_back(m_quick.targets.empty()?Tr(L"没有可用的内置硬盘"):Tr(L"请选择要清空的硬盘"));
-    for(const auto& t:m_quick.targets) targets.push_back(diskTitle(t.disk));
+    targets.push_back(m_quick.targets.empty()?Tr(L"没有可用的目标盘符"):Tr(L"请选择要格式化的盘符"));
+    for(const auto& t:m_quick.targets) targets.push_back(targetTitle(t));
     auto& pm=m_PaintManager;
     wizard::choices(pm,L"QuickIsoBox",images,m_quick.hasIso()?m_quick.iso:0);
     wizard::choices(pm,L"QuickEditionBox",editions,m_quick.edition);
@@ -94,16 +74,12 @@ void CMainForm::FillQuickView(wizard::View& v) {
     if(!m_quick.selected()) return;
     const auto& t=m_quick.targets[m_quick.disk];
     const auto& d=t.disk;
-    const auto letters=driveLetters(d);
     const auto serial=oneLine(q::serialKey(d.serial));
-    v.part=diskTitle(d);
-    v.partDetail=std::wstring(Tr(L"序列号 "))+serial+Tr(L"  ·  ")+
-        (t.plan.scheme==DiskScheme::Gpt ? L"UEFI  /  EFI 300 MB + MSR 16 MB":L"BIOS  /  MBR");
-    v.quickVolumes=d.parts.empty()?Tr(L"将重新初始化整块硬盘，所有原有数据都会丢失。"):
-        Tr(L"将删除整块硬盘上的 ")+std::to_wstring(d.parts.size())+
-        Tr(L" 个分区和全部文件。");
-    if(!letters.empty()) v.quickVolumes+=L"  "+letters;
-    v.quickLayout=layoutTitle(t);
+    v.part=targetTitle(t);
+    v.partDetail=std::wstring(Tr(L"所在硬盘序列号 "))+serial+Tr(L"  ·  ")+
+        std::to_wstring(t.target.partNumber)+Tr(L" 号分区");
+    v.quickVolumes=Tr(L"只格式化 ")+t.target.letter+Tr(L":，同一硬盘的其他分区保留。");
+    v.quickLayout=Tr(L"NTFS  ·  ")+std::to_wstring(t.target.sizeBytes/q::GiB)+L" GB";
     v.quickSummary=t.healthWarning?Tr(L"硬盘健康状况有警告，建议先更换硬盘。"):v.partDetail;
     if(t.healthWarning) v.partDetail+=L"\n"+v.quickSummary;
 }
@@ -112,9 +88,7 @@ bool CMainForm::HandleQuick(const wchar_t* id,bool click,bool select) {
     const auto page=m_flow.page;
     auto is=[&](const wchar_t* name){return wcscmp(id,name)==0;};
     if(click && page==Page::File) {
-        if(is(L"QuickPick")) {QuickPick();return true;}
         if(is(L"QuickRescan")) {QuickScan();return true;}
-        if(is(L"QuickRead")) {QuickPrepare();return true;}
         if(is(L"NextBtn")) {QuickTargets();return true;}
     }
     if(click && is(L"QuickRefresh") && page==Page::Partition) {QuickTargets();return true;}
@@ -140,7 +114,7 @@ bool CMainForm::HandleQuick(const wchar_t* id,bool click,bool select) {
     return false;
 }
 
-void CMainForm::QuickScan(const std::wstring& manual) {
+void CMainForm::QuickScan() {
     if(m_busy || m_flow.task!=Task::Quick || m_flow.page!=Page::File) return;
     ClearReview();
     m_quick={};
@@ -148,9 +122,8 @@ void CMainForm::QuickScan(const std::wstring& manual) {
     m_atomicBackupCancel=false;
     m_workerDest.clear();
     auto result=std::make_shared<ScanResult>();
-    RunTask(manual.empty()?Tr(L"正在查找 Windows ISO…"):Tr(L"正在读取 ISO 目录…"),true,
-        [this,result,manual](const TaskProgressFn& send) {
-            if(!manual.empty()) return q::inspect(manual,result->images,result->why)?0:1;
+    RunTask(Tr(L"正在查找 PE 盘内的 install.wim/install.esd…"),true,
+        [this,result](const TaskProgressFn& send) {
             result->images=q::discover(q::localRoots(),[&](int pct,const std::wstring& s){
                 return s.empty()?!m_cancel.load():send(pct,s);
             },result->limited);
@@ -162,17 +135,18 @@ void CMainForm::QuickScan(const std::wstring& manual) {
             RebuildQuick();
             UpdateMainAction();
             SetIdleStatus();
+            if(!m_quick.found.empty()) QuickPrepare();
             if(rc && !result->why.empty()) {
                 SetStatus(result->why);
                 MessageBoxW(m_hWnd,result->why.c_str(),Tr(L"选择 Windows 镜像"),MB_OK|MB_ICONWARNING);
             } else if(result->limited)
-                SetStatus(Tr(L"已查找常用目录。没有找到需要的镜像时，请手动选择 ISO。"));
+                SetStatus(Tr(L"已查找常用目录。没有找到 sources\\install.wim 或 install.esd。"));
         });
 }
 
 void CMainForm::QuickPrepare() {
     if(m_busy || !m_pe || m_flow.task!=Task::Quick || m_flow.page!=Page::File ||
-       !m_quick.hasIso() || m_quick.iso!=wizard::selection(m_PaintManager,L"QuickIsoBox")) return;
+       !m_quick.hasIso()) return;
     ClearReview();
     m_quick.resetImage();
     const auto iso=m_quick.found[m_quick.iso];
@@ -180,7 +154,7 @@ void CMainForm::QuickPrepare() {
     auto why=std::make_shared<std::wstring>();
     m_atomicBackupCancel=false;
     m_workerDest.clear();
-    RunTask(Tr(L"正在提取安装文件…"),false,
+    RunTask(Tr(L"正在读取 PE 中的安装文件…"),false,
         [this,iso,prepared,why](const TaskProgressFn& send) {
             return q::prepare(iso,*prepared,[&](int pct,const std::wstring& s) {
                 return s.empty()?!m_cancel.load():send(pct,s);
@@ -191,12 +165,13 @@ void CMainForm::QuickPrepare() {
                 m_quick.prepared=prepared;
                 m_quick.edition=0;
             } else {
-                if(why->empty()) *why=Tr(L"读取安装文件失败，请换用完整的 Windows ISO。");
-                MessageBoxW(m_hWnd,why->c_str(),Tr(L"读取 Windows 版本"),MB_OK|MB_ICONWARNING);
+                if(why->empty()) *why=Tr(L"读取 PE 盘内的安装文件失败，请检查 sources\\install.wim 或 install.esd。");
+                MessageBoxW(m_hWnd,why->c_str(),Tr(L"读取 PE 中的系统镜像"),MB_OK|MB_ICONWARNING);
             }
             RebuildQuick();
             UpdateMainAction();
             SetIdleStatus();
+            if(rc==0 && !prepared->editions.empty()) QuickTargets();
         });
 }
 
@@ -237,12 +212,12 @@ void CMainForm::QuickStart() {
     const auto details=m_reviewed;
     const auto v=WizardView();
     q::Request req=m_quickReview;
-    const std::wstring warning=Tr(L"将清空所选硬盘，所有分区和文件都会丢失，无法撤销。");
+    const std::wstring warning=Tr(L"将格式化所选盘符，盘符内的文件会被删除，其他分区保留。");
     const auto msg=warning+L"\n\n"+details+L"\n\n"+
         Tr(L"请确认重要文件和 BitLocker 恢复密钥已备份到其他硬盘。");
     m_quickConfirming=true;
-    const int answer=CConfirmDlg::Ask2(m_hWnd,Tr(L"最后确认整盘安装"),msg,
-        Tr(L"取消"),Tr(L"清空整盘并安装"),false,warning);
+    const int answer=CConfirmDlg::Ask2(m_hWnd,Tr(L"最后确认格式化分区"),msg,
+        Tr(L"取消"),Tr(L"格式化并安装"),false,warning);
     m_quickConfirming=false;
     SyncWizardState();
     const bool same=m_flow.task==Task::Quick && m_flow.canRun() && m_quick.selected() &&

@@ -187,7 +187,7 @@ SettleResult SettleHome(const PartitionInfo& target, bool force,
     wchar_t exeLetter = (wchar_t)towupper(exeDir[0]);
 
     // 单文件（便携）运行：真正的程序是 ZJ_PORTABLE_SOURCE 指向的单文件；
-    // `%LOCALAPPDATA%` 里的 app 只是**可再生的解压缓存**。只要单文件不在目标
+    // `<产品根>\Runtime\app` 只是**可再生的解压缓存**。只要单文件不在目标
     // 分区，缓存被还原覆盖不影响程序（下次双击单文件会重新解压），不需要也不
     // 应该强制搬 0.4GB 缓存（2026-11-15 现场：单盘 C:/D:，程序在 D:，缓存解压
     // 到 C:，旧逻辑把 C: 当“程序的家”而误报“没有其它固定分区”）。
@@ -462,49 +462,18 @@ int CopyImageToLocalDir(const std::wstring& src, const std::wstring& destDir,
                         std::string* err) {
     if (out)
         out->clear();
-    if (src.empty() || destDir.empty()) {
-        if (err)
-            *err = Tr("镜像路径或目标目录为空");
+    unsigned long long size = 0;
+    std::string spaceError;
+    if (!CheckImageCopyLocalSpace(src, destDir, &size, nullptr, spaceError)) {
+        if (err) *err = spaceError;
+        LogError("image-copy: " + spaceError);
         return 1;
     }
-    WIN32_FILE_ATTRIBUTE_DATA fad = {};
-    if (!GetFileAttributesExW(src.c_str(), GetFileExInfoStandard, &fad)) {
-        if (err)
-            *err = std::string(Tr("读不到镜像文件（文件不存在或介质已移除）：")) +
-                   W2U(src);
-        LogError("image-copy: source unreadable " + W2U(src));
-        return 1;
-    }
-    const unsigned long long size =
-        ((unsigned long long)fad.nFileSizeHigh << 32) | fad.nFileSizeLow;
     if (!EnsureDirTree(destDir)) {
         if (err)
             *err = std::string(Tr("无法创建目录：")) + W2U(destDir);
         LogError("image-copy: cannot create dir " + W2U(destDir));
         return 1;
-    }
-    // 空间检查：镜像大小 + 512MB 余量
-    const unsigned long long need = size + (512ull << 20);
-    {
-        const std::wstring root =
-            destDir.size() >= 3 ? destDir.substr(0, 3) : destDir;
-        ULARGE_INTEGER avail = {};
-        if (GetDiskFreeSpaceExW(root.c_str(), &avail, nullptr, nullptr) &&
-            avail.QuadPart < need) {
-            char buf[200];
-            snprintf(buf, sizeof(buf),
-                     "not enough space on %s: need=%.2fGB avail=%.2fGB",
-                     W2U(root).c_str(), need / 1073741824.0,
-                     avail.QuadPart / 1073741824.0);
-            LogWarn(std::string("image-copy: ") + buf);
-            char msg[220];
-            snprintf(msg, sizeof(msg),
-                     "%s %.2f GB / %.2f GB", Tr("目标盘空间不足：需要"),
-                     need / 1073741824.0, avail.QuadPart / 1073741824.0);
-            if (err)
-                *err = msg;
-            return 1;
-        }
     }
     std::wstring dst;
     LogInfo("image-copy: " + W2U(src) + " -> directory " + W2U(destDir) + " size=" +
@@ -615,4 +584,3 @@ bool QueryRestorePreparation(const RestoreRequest& req,
 }
 
 }  // namespace seedrecover
-

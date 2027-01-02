@@ -1,4 +1,4 @@
-"""Check all 25 original affordances in the new toolbox and task pages."""
+"""Check wizard and upstream actions in the new toolbox and task pages."""
 import re
 import unittest
 from pathlib import Path
@@ -23,6 +23,7 @@ class ToolboxTextTests(unittest.TestCase):
             13:'返回上一个系统',14:'查看旧系统文件',15:'整理启动菜单',
             16:'删除本程序',17:'删除旧日志',18:'从 ISO 提取安装文件',
             21:'删除保留的旧系统',24:'设置开机快捷键',25:'关于懒人版',
+            27:'管理功能包',28:'清空整个硬盘并重新分区',
             101:'镜像与驱动',102:'开机与修复',103:'旧系统与待办任务',104:'程序与诊断',
             105:'清理与卸载',1040:'检查镜像是否完整'
         }
@@ -47,7 +48,7 @@ class ToolboxTextTests(unittest.TestCase):
         self.assertIn(',v.retained,true}',self.view)
         self.assertIn(',v.canReturn}',self.view)
         self.assertIn('v.bootKnown}',self.view)
-        self.assertEqual({i for i in labels if i<100}|{3,4,5,6,10,11,19,20,22,23},set(range(1,26)))
+        self.assertEqual({i for i in labels if i<100}|{3,4,5,6,10,11,19,20,22,23,26},set(range(1,29)))
 
     def test_local_edition_has_no_update_entry(self):
         main=(GUI/'main_form.cpp').read_text(encoding='utf-8')
@@ -77,22 +78,59 @@ class ToolboxTextTests(unittest.TestCase):
         self.assertIn('USB',NODES['UsbCheck'].get('text'))
         self.assertIn('只添加开机恢复入口',NODES['BootCheck'].get('text'))
 
-    def test_single_file_driver_export_requires_extraction(self):
-        # 只检查"单文件分支"那段：必须提示 Drivers / 解压 / 运行解压后的程序。
+    def test_refresh_isolated_from_whole_disk_tool(self):
+        self.assertIn('id==L"RefreshBtn" && page==Page::Partition) { RunToolCommand(26)',self.notice)
+        self.assertEqual(self.menu_text.count('StartWipeWholeDiskFlow();'), 1)
+        wipe = self.menu_text.split('cmd == 28)',1)[1].split('} else if',1)[0]
+        self.assertIn('m_flow.group != 5',wipe)
+        self.assertIn('m_flow.page != wizard::Page::Group',wipe)
+        self.assertIn('StartWipeWholeDiskFlow();',wipe)
+        refresh = self.menu_text.split('cmd == 11 || cmd == 26)',1)[1].split('} else if',1)[0]
+        self.assertIn('EnumerateDisks(showUsb)',refresh)
+        self.assertNotIn('Wipe',refresh)
+
+    def test_restore_data_keeps_confirmation_and_skips_reboot(self):
+        restore=(GUI/'main_form_restore.cpp').read_text(encoding='utf-8')
+        self.assertIn('if (dataImage) m_restoreSilent = false;', restore)
+        self.assertIn('AskInPlaceDataRestoreConfirm(part, logNote)', restore)
+        self.assertIn('req.repairBoot = !m_restoreDataImage', restore)
+        done=(GUI/'main_form.cpp').read_text(encoding='utf-8')
+        data=done.split('else if (m_restoreDataImage) {',1)[1].split('} else if',1)[0]
+        self.assertIn('ShowResult();', data)
+        self.assertNotIn('RebootNow(',data)
+        self.assertIn('v.dataImage?Tr(L"请检查目标分区中的文件，无需重启。")',self.view)
+
+    def test_hotkey_item_shows_cached_key(self):
+        self.assertIn('item.action==24 && !v.hotkey.empty()', self.view)
+        self.assertIn('v.hotkey=m_hotkeyName;', (GUI/'main_form_ui.cpp').read_text(encoding='utf-8'))
+
+    def test_driver_export_uses_the_single_product_root(self):
+        # 单文件版也可直接在产品根目录的 Drivers 中导出；无需另建一个目录或
+        # 强迫先解压到第二份程序树。
         start = self.tools_text.find("void CMainForm::ExportDriversFlow()")
         self.assertGreaterEqual(start, 0)
         end = self.tools_text.find("const std::wstring root", start)
         self.assertGreater(end, start)
         branch = self.tools_text[start:end]
-        self.assertIn("IsPortableRuntime()", branch)
-        self.assertIn("Drivers", branch)
-        self.assertIn("把本程序解压到文件夹", branch)
-        self.assertIn("SeedRecoverUI.exe", branch)
-        self.assertIn("把本程序打包成单文件", branch)
-        self.assertIn("Ask2", branch)
+        self.assertNotIn("IsPortableRuntime()", branch)
+        self.assertIn("DriversRoot()", self.tools_text[start:end + 80])
         # 旧的"导出后重打包成 <用户名>加驱动.exe"路径已经移除。
         self.assertNotIn("ExportDriversPortableFlow", self.tools_text)
         self.assertNotIn("加驱动", self.menu_text)
+
+    def test_plugin_read_only_status_entry_is_wired(self):
+        self.assertIn('Tr(L"查看功能包状态…")', self.tools_text)
+        self.assertIn("PluginGuiOp::ChooseQuery", self.tools_text)
+        self.assertIn("InvokePluginReadOnlyCommand", self.tools_text)
+
+    def test_uwf_instant_restore_menu_is_withdrawn(self):
+        # UWF/瞬间还原集成暂时撤出到 archive/uwf-20261224，不进入当前菜单与源码。
+        for label in ("瞬间还原功能安装", "瞬间还原功能管理", "瞬间还原功能卸载"):
+            self.assertNotIn(label, self.menu_text)
+        self.assertNotIn("InstantRestore", self.menu_text)
+        self.assertFalse((ROOT / "src/app/instant_restore.cpp").exists())
+        self.assertFalse((ROOT / "src/gui/main_form_instant_restore.cpp").exists())
+        self.assertFalse((ROOT / "resources/instant-restore").exists())
 
 
 if __name__ == "__main__":
