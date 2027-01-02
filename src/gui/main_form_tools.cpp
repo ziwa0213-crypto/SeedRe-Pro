@@ -247,8 +247,7 @@ void CMainForm::PackSelfFlow() {
         SetStatus(Tr(L"当前已是单文件版，无需再打包"));
         return;
     }
-    wchar_t defName[96] = {};
-    swprintf(defName, 96, L"%ls-%hs.exe", Tr(L"芥子还原-正式版"), SEEDRECOVER_DISPLAY);
+    constexpr wchar_t defName[] = L"SeedRe-Pro.exe";
     std::wstring out;
     {
         IFileSaveDialog* pDlg = nullptr;

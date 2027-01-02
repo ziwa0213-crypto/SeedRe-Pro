@@ -107,8 +107,7 @@ def runtime_readme(text: str, macros: dict) -> str:
     if info["display"] != "懒人版":
         text = re.sub(r"(?<=基于 SeedRe )v[0-9.]+", upstream, text)
         text = re.sub(r"v[0-9]+(?:\.[0-9]+){3}-[0-9]+", info["display"], text)
-    stem = Path(info["filename"]).stem
-    if any(name not in text for name in (stem + ".exe", stem + "-x64.exe")):
+    if any(info[key] not in text for key in ("filename", "filename_x64")):
         raise ValueError("runtime guide and edition filenames do not match")
     return text
 

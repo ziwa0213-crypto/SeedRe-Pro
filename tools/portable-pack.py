@@ -10,7 +10,7 @@ r"""把 dist/ 打包成单文件（PIT-201 / PIT-213）。
   stub.exe  : 仅为兼容旧命令行保留（实际用 <distDir>\bootfiles\portable-stub.exe）
   out.exe   : 输出路径
   distDir   : 要打包的目录（程序的 AppDir）
-  releaseDir: 可选的发布目录（按版本号复制一份，如 D:\九转大还原1.0-beta.6.exe）
+  releaseDir: 可选的发布目录（使用当前版本的固定英文文件名）
 
 历史版本不可变（beta.6，测试台记账）：
   打包/发布一律**先写临时文件、再原子改名**，绝不在已存在的输出文件上原地重写。
@@ -172,17 +172,14 @@ def main():
         return 1
 
     if release_dir:
-        # 2026-11-14 命名规则：RC 期间文件名 = 内部四段（如 九转大还原1.0.0.79.exe），
-        # 直到正式版；对外显示仍是 1.0 RCN。统一由 tools/version.py 派生，避免两套规则。
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import version as vmod
-        zh = vmod.derive(vmod.read_macros())['filename']
-        if Path(stub).name == "portable_x64_gui.exe":
-            zh=Path(zh).stem+"-x64.exe"
-        dst_zh = os.path.join(release_dir, zh)
+        info = vmod.derive(vmod.read_macros())
+        key = "filename_x64" if Path(stub).name == "portable_x64_gui.exe" else "filename"
+        destination = Path(release_dir) / info[key]
         try:
-            publish(out_abs, dst_zh, ver)
-            print('portable-pack: released -> %s' % dst_zh)
+            publish(out_abs, destination, ver)
+            print('portable-pack: released -> %s' % destination)
         except (OSError, ValueError) as e:
             print('portable-pack: release copy FAILED: %s' % e)
             return 1

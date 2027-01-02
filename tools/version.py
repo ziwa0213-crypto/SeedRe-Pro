@@ -12,7 +12,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 VERSION_H = ROOT / "src" / "common" / "version.h"
-PRODUCT_ZH = "芥子还原-正式版"
+PRODUCT_STEM = "SeedRe-Pro"
 
 MACROS = {
     "SEEDRECOVER_UPSTREAM": r'#define\s+SEEDRECOVER_UPSTREAM\s+"([^"]+)"',
@@ -49,8 +49,9 @@ def derive(m: dict) -> dict:
     internal = "%d.%d.%d.%d" % (major, minor, patch, build)
     rc = int(m.get("SEEDRECOVER_RC", 0))
     display = f"v{m['SEEDRECOVER_UPSTREAM']}-{m['SEEDRECOVER_REVISION']}"
-    filename = f"{PRODUCT_ZH}-{display}.exe"
-    return {"internal": internal, "display": display, "filename": filename,
+    return {"internal": internal, "display": display,
+            "filename": PRODUCT_STEM + ".exe", "filename_x64": PRODUCT_STEM + "-x64.exe",
+            "source_filename": PRODUCT_STEM + "-Source.zip",
             "build": build, "rc": rc}
 
 
@@ -124,7 +125,7 @@ def main() -> None:
     ap.add_argument("--patch", type=int, metavar="N",
                     help="开新批次：PATCH=N、BUILD=0、RC=0")
     ap.add_argument("--display", action="store_true", help="打印界面显示串")
-    ap.add_argument("--filename", action="store_true", help="打印发布文件名")
+    ap.add_argument("--filename", action="store_true", help="打印通用版 EXE 文件名")
     ap.add_argument("--check", action="store_true", help="只校验一致性")
     a = ap.parse_args()
 

@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from version import derive, read_macros
+from version import PRODUCT_STEM
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("preview_pe", ROOT / "tools/check-linux-pe.py")
@@ -35,7 +35,7 @@ FORBIDDEN_CALLS = ("CreateProcess", "ShellExecute", "WinExec", "InitiateSystemSh
 
 
 def filename(arch: str) -> str:
-    return Path(derive(read_macros())["filename"]).stem + f"-预览版-{arch}.exe"
+    return f"{PRODUCT_STEM}-Preview-{arch}.exe"
 
 
 def preflight() -> None:

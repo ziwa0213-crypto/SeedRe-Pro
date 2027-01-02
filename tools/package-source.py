@@ -212,7 +212,7 @@ def make_source_zip(version_text: str, out: Path, include_private: bool = False)
         raise ValueError("source/build version mismatch")
     before = source_manifest()
     out.mkdir(parents=True, exist_ok=True)
-    dst = out / (Path(info["filename"]).stem + "-源码.zip")
+    dst = out / info["source_filename"]
     if dst.exists() or dst.is_symlink():
         raise FileExistsError(dst)
     with tempfile.TemporaryDirectory(dir=out, prefix=".source-") as tmp:

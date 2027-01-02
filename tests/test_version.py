@@ -44,11 +44,16 @@ m.update(SEEDRECOVER_UPSTREAM="1.0.1.81",SEEDRECOVER_REVISION=1)
 d=v.derive(m)
 eq(d['internal'],'1.0.1.85','internal build kept')
 eq(d['display'],'v1.0.1.81-1','formal upstream revision')
-eq(d['filename'],'芥子还原-正式版-v1.0.1.81-1.exe','formal executable')
+eq(d['filename'],'SeedRe-Pro.exe','formal executable')
+eq(d['filename_x64'],'SeedRe-Pro-x64.exe','native x64 executable')
+eq(d['source_filename'],'SeedRe-Pro-Source.zip','source archive')
 m['SEEDRECOVER_REVISION']=11
 eq(v.derive(m)['display'],'v1.0.1.81-11','multi-digit upstream revision')
 m['SEEDRECOVER_UPSTREAM']='1.2.3.4'
 eq(v.derive(m)['display'],'v1.2.3.4-11','another upstream')
+
+for key in ('filename', 'filename_x64', 'source_filename'):
+    eq(v.derive(m)[key], d[key], 'stable name after version change: '+key)
 
 eq(v.derive(dict(m,SEEDRECOVER_RC=5))['display'],v.derive(m)['display'],'no upstream channel in product title')
 for bad_revision in (0,-1):

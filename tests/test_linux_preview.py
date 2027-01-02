@@ -17,6 +17,10 @@ spec.loader.exec_module(preview)
 
 
 class Preview(unittest.TestCase):
+    def test_preview_name_distinguishes_edition_and_architecture(self):
+        self.assertEqual(preview.filename("x64"), "SeedRe-Pro-Preview-x64.exe")
+        self.assertEqual(preview.filename("x86"), "SeedRe-Pro-Preview-x86.exe")
+
     def test_resources_are_embedded_and_fail_closed(self):
         preview.preflight()
         assets = {n: (ROOT / path).read_bytes() for n, path in preview.EMBEDDED.items()}

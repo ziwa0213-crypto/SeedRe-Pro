@@ -769,7 +769,8 @@ source-package:
 
 # Isolated GUI demo. No app/boot/disk objects or elevation manifest.
 .PHONY: wizard-demo
-wizard-demo: $(OBJDIR)/SeedRe-Demo.exe
+WIZARD_PREVIEW_EXE = $(OBJDIR)/SeedRe-Pro-Preview-$(ARCH).exe
+wizard-demo: $(WIZARD_PREVIEW_EXE)
 $(OBJDIR)/gui/preview_rc.o: tests/wizard_preview.rc tests/wizard_preview.manifest src/common/version.h resources/SeedRecover.ico skin/main.xml skin/confirm.xml skin/passwd.xml lang/en.lang | $(OBJDIR)/gui
 	$(WINDRES) -I tests -I skin -I lang -I resources $< -o $@
 # Never reuse production GUI objects: the preview omits external skins and file drops.
@@ -783,7 +784,7 @@ WIZARD_DEMO_LIBS = -lgdi32 -lcomctl32 -limm32 -lole32 -loleaut32 -luuid -lmsimg3
 wizard-capture: $(OBJDIR)/wizard_capture.exe
 $(OBJDIR)/wizard_capture.exe: $(WIZARD_DEMO_SRC) tests/preview_session.h
 	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) -DSEEDRE_PREVIEW -DWIZARD_CAPTURE $(WIZARD_DEMO_SRC) -o $@ -static -mwindows -municode -s $(WIZARD_DEMO_LIBS)
-$(OBJDIR)/SeedRe-Demo.exe: $(WIZARD_DEMO_SRC) tests/preview_session.h
+$(WIZARD_PREVIEW_EXE): $(WIZARD_DEMO_SRC) tests/preview_session.h
 	$(CXX) $(GUI_FLAGS) $(GUI_INCLUDES) -DSEEDRE_PREVIEW $(WIZARD_DEMO_SRC) -o $@ -static -mwindows -municode -s $(WIZARD_DEMO_LIBS)
 
 # Isolated real window tests use a mock startup and a disposable two-index WIM.

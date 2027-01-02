@@ -32,7 +32,7 @@
 | 项目 | 说明 |
 |---|---|
 | 系统版本 | Windows 7 SP1 及以上（已随包附带 UCRT）；不支持 Vista / 2003 / XP |
-| 程序架构 | 默认文件使用 x86 启动器，适用于 32 位 Windows 和支持 WOW64 的 64 位 Windows；`-x64.exe` 为原生 64 位启动器，无需 WOW64。内置救援环境固定为 x86_64 |
+| 程序架构 | `SeedRe-Pro.exe` 使用 x86 启动器，适用于 32 位 Windows 和支持 WOW64 的 64 位 Windows；`SeedRe-Pro-x64.exe` 为原生 64 位启动器，无需 WOW64。内置救援环境固定为 x86_64 |
 | 引导方式 | 支持 BIOS/MBR 与 UEFI/GPT；无论 Secure Boot 开或关都能正常使用 |
 | 镜像格式 | 支持 WIM、ESD 和 `.zje` 加密镜像；不支持 ReFS，也不支持 GHOST / SNA / TBI |
 | 其他 | 中英双语，支持回退到还原前的系统 |
@@ -54,9 +54,9 @@ bash tools/build-linux.sh build --dry-run
 bash tools/build-linux.sh build --jobs 2
 ```
 
-只有最后一条会编译。两个 Windows 单文件及 SHA-256 校验清单保存在 `temp/evidence/` 下的新目录中。构建过程无需 Wine、CMD 或 PowerShell。
+只有最后一条会编译。`SeedRe-Pro.exe`、`SeedRe-Pro-x64.exe` 和 SHA-256 校验清单保存在 `temp/evidence/` 下的新目录中。构建过程无需 Wine、CMD 或 PowerShell。
 
-要体验完整向导，执行 `bash tools/build-linux.sh preview`，默认生成独立的 x64 预览版。可附加 `--arch x86` 或 `--arch all`，只检查计划则附加 `--dry-run`。预览窗口标有“预览版”，使用示例文件、分区和模拟进度。可选择备份、恢复、重装、工具箱，测试确认、取消和返回。密码步骤请用示例值 `1234`。预览不申请管理员权限，不改磁盘、引导或系统设置，不联网、不重启，关闭后清空示例记录。
+要体验完整向导，执行 `bash tools/build-linux.sh preview`，默认生成独立的 `SeedRe-Pro-Preview-x64.exe`。可附加 `--arch x86` 或 `--arch all`，只检查计划则附加 `--dry-run`。预览窗口标有“预览版”，使用示例文件、分区和模拟进度。可选择备份、恢复、重装、工具箱，测试确认、取消和返回。密码步骤请用示例值 `1234`。预览不申请管理员权限，不改磁盘、引导或系统设置，不联网、不重启，关闭后清空示例记录。
 
 ## 问题反馈
 

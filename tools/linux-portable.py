@@ -164,8 +164,7 @@ def main():
             result = pe.check_artifact(stub, policy, pe.expected_version())
             if result["errors"]:
                 raise ValueError(f"{arch}: {result['errors']}")
-            stem = Path(info["filename"]).stem
-            out = ready / (stem + ("-x64" if arch == "x64" else "") + ".exe")
+            out = ready / info["filename_x64" if arch == "x64" else "filename"]
             with out.open("xb") as stream, records.open("rb") as entries:
                 stream.write(stub.read_bytes())
                 shutil.copyfileobj(entries, stream)

@@ -45,8 +45,8 @@ def main():
     out=args.directory.resolve(strict=True)
     info=derive(read_macros())
     exe=out/info["filename"]
-    x64=out/(exe.stem+"-x64.exe")
-    archive=out/(exe.stem+"-源码.zip")
+    x64=out/info["filename_x64"]
+    archive=out/info["source_filename"]
     for file in [exe,x64,archive]:
         check(file.is_file(),str(file)+" missing")
     check(sha(exe)==sha(ROOT/"dist/SeedRecover-Portable.exe"),"x86 compatibility copy")

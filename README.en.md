@@ -32,7 +32,7 @@ This fork integrates upstream backup, restore and rescue improvements into the S
 | Item | Notes |
 |---|---|
 | Windows | Windows 7 SP1 and later (UCRT bundled); Vista / 2003 / XP not supported |
-| Architecture | The default launcher is x86 (32-bit Windows or 64-bit Windows with WOW64); `-x64.exe` is native x64 and works without WOW64. The rescue environment requires x86_64. |
+| Architecture | `SeedRe-Pro.exe` is the x86 launcher (32-bit Windows or 64-bit Windows with WOW64); `SeedRe-Pro-x64.exe` is native x64 and works without WOW64. The rescue environment requires x86_64. |
 | Boot | BIOS/MBR and UEFI/GPT both supported; works with Secure Boot on or off |
 | Image formats | WIM, ESD and the `.zje` encrypted image; no ReFS, no GHOST / SNA / TBI |
 | Other | Chinese/English UI, roll back to the pre-restore system |
@@ -54,9 +54,9 @@ bash tools/build-linux.sh build --dry-run
 bash tools/build-linux.sh build --jobs 2
 ```
 
-Only the last command compiles. It writes two portable Windows launchers and their SHA-256 checksums to a new directory under `temp/evidence/`. No Wine, CMD or PowerShell is needed.
+Only the last command compiles. It writes `SeedRe-Pro.exe`, `SeedRe-Pro-x64.exe`, and their SHA-256 checksums to a new directory under `temp/evidence/`. No Wine, CMD or PowerShell is needed.
 
-For an interactive walkthrough, run `bash tools/build-linux.sh preview`. This produces a standalone x64 preview. Use `--arch x86` or `--arch all` for other targets, or `--dry-run` to inspect the plan. The Preview window uses sample images, partitions and simulated progress. Try backup, restore, reinstall and Tools, including confirmation, cancellation and going back. Use the sample password `1234`. The preview requests no elevation, does not change disks, boot entries or settings, and never connects to the network or restarts Windows. Closing the window clears the samples. Pass `--en` to the preview EXE for English.
+For an interactive walkthrough, run `bash tools/build-linux.sh preview`. This produces `SeedRe-Pro-Preview-x64.exe`, a standalone preview. Use `--arch x86` or `--arch all` for other targets, or `--dry-run` to inspect the plan. The Preview window uses sample images, partitions and simulated progress. Try backup, restore, reinstall and Tools, including confirmation, cancellation and going back. Use the sample password `1234`. The preview requests no elevation, does not change disks, boot entries or settings, and never connects to the network or restarts Windows. Closing the window clears the samples. Pass `--en` to the preview EXE for English.
 
 ## Reporting issues
 
