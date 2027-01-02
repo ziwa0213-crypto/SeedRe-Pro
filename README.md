@@ -2,8 +2,7 @@
 
 <p align="center">选择 芥子(SeedRe) PRO 让你获得一个更简洁 更现代化的操作体验</p>
 
-**中文** | [English](README.en.md)
-
+<p align="center">**中文** | [English](README.en.md)</p>
 基于 [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-) 的修改版（Fork），一个免安装的 Windows 系统备份与还原工具。
 
 它可以把正在使用的系统盘打包成 WIM / ESD（或自带加密格式 `.zje`）镜像；系统崩了、中病毒或更新失败时，选好镜像和目标分区就能恢复，也支持回退到还原前的系统。程序内置了一套精简的 Linux 救援环境，需要重启才能还原时会自动切进去完成操作，不用另外拿 U 盘做 WinPE；也可以把 `SeedRecover` 写进开机启动菜单，留着给 Windows 彻底进不去的时候兜底。
