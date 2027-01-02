@@ -1,5 +1,7 @@
 # 芥子归元 SeedRe Pro
 
+<p align="center">选择 芥子(SeedRe) PRO 让你获得一个更简洁 更现代化的操作体验</p>
+
 **中文** | [English](README.en.md)
 
 基于 [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-) 的修改版（Fork），一个免安装的 Windows 系统备份与还原工具。
