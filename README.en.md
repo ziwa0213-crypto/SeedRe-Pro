@@ -2,7 +2,7 @@
 
 <p align="center">Choose SeedRe Pro for a cleaner, more modern experience</p>
 
-<p align="center">[中文](README.md) | **English**</p>
+<p align="center"><a href="README.md">中文</a> | <b>English</b></p>
 
 A modified fork of [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-), a portable Windows system backup and restore tool.
 
