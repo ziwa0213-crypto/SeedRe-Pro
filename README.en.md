@@ -1,6 +1,8 @@
 # SeedRe Easy (芥子归元 · 懒人版)
 
-[中文](README.md) | **English**
+<p align="center">Choose SeedRe Easy for a cleaner, more modern experience</p>
+
+<p align="center">[中文](README.md) | **English**</p>
 
 A modified fork of [zzjj-33/-SeedRe-](https://github.com/zzjj-33/-SeedRe-), a portable Windows system backup and restore tool.
 
